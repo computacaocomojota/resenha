@@ -1,4 +1,5 @@
 import { Money } from '../../domain/shared/Money';
+import { ReceiptNormalizer } from './ReceiptNormalizer';
 
 export interface ParsedReceiptItemDraft {
   lineNumber: number;
@@ -9,6 +10,7 @@ export interface ParsedReceiptItemDraft {
   unitPriceCents: number;
   totalPriceCents: number;
   confidence: 'high' | 'medium';
+  needsReview: boolean;
 }
 
 export interface ParsedReceiptDraft {
@@ -36,6 +38,10 @@ function normalizeOcrDigits(raw: string): string {
     .replace(/[Bb]/g, '8');
 }
 
+function stripLeadingBorderNoise(line: string): string {
+  return line.replace(/^[|[\].,:;•\-–—]+\s*/, '').trim();
+}
+
 function parsePriceToken(token: string): Money | null {
   const cleaned = token
     .replace(/[Oo]/g, '0')
@@ -53,13 +59,15 @@ function extractMoneyCandidates(line: string): Money[] {
   // Strip tax rate patterns like T20,50%, T25,00%, or 3-decimal OCR tax codes like 120,508
   // without stripping 2-decimal prices in the 100..199 range (e.g. 103,63 or 194,90).
   const withoutTax = line
+    .replace(/\b[TI1]?\d{1,2}[.,]\d{2,3}%/gi, ' ')
     .replace(/\bT\d{1,2}[.,]\d{2,3}%?/gi, ' ')
     .replace(/\b1\d{2}[.,]\d{3}\b/g, ' ')
     .replace(/\b\d{1,2}[.,]\d{2}%/g, ' ');
 
-  const tokens = withoutTax.match(/\d{1,4}[.,]\d{2}\b/g) ?? [];
+  const tokens = withoutTax.match(/[0-9OoIl]{1,4}[.,][0-9OoIl]{2}\b/g) ?? [];
   const results: Money[] = [];
   for (const tok of tokens) {
+    if (!/\d/.test(tok)) continue;
     const money = parsePriceToken(tok);
     if (money) results.push(money);
   }
@@ -82,7 +90,7 @@ function extractStoreMetadata(lines: string[]): {
   for (const line of lines.slice(0, 10)) {
     const upper = line.toUpperCase();
     if (/ATAKAREJ[O0D]/i.test(upper)) {
-      storeName = 'Atakarejo';
+      storeName = ReceiptNormalizer.normalizeStoreName(line);
       break;
     }
     if (
@@ -94,7 +102,7 @@ function extractStoreMetadata(lines: string[]): {
       !/^\d+$/.test(line.replace(/\W/g, ''))
     ) {
       if (storeName === 'Nota Fiscal' && /[A-Z]{4,}/.test(upper)) {
-        storeName = line.replace(/[^A-Za-z0-9À-ú .&-]/g, '').trim().slice(0, 36) || 'Nota Fiscal';
+        storeName = ReceiptNormalizer.normalizeStoreName(line);
       }
     }
   }
@@ -132,15 +140,11 @@ function extractStoreMetadata(lines: string[]): {
   return { storeName, cnpj, issuedAt, accessKey44, declaredTotalCents };
 }
 
-function cleanDescription(raw: string): string {
-  return raw
-    .replace(/\bCERV\b/gi, 'CERVEJA')
-    .replace(/\bREFR\b/gi, 'REFRI')
-    .replace(/\bLING\b/gi, 'LINGUICA')
-    .replace(/\bCARNE BOV\b/gi, 'CARNE BOVINA')
-    .replace(/\s+/g, ' ')
-    .replace(/^[^A-Za-z0-9]+/, '')
-    .trim();
+function isItemHeaderLine(line: string): boolean {
+  return (
+    /^[A-Za-z0-9?\]!]{1,5}\s+[A-Za-z0-9]{4,15}\s+[A-Za-zÀ-ú]/.test(line) ||
+    /^[0Oo][0Oo\d]{2}\s+[A-Za-zÀ-ú].{4,}$/.test(line)
+  );
 }
 
 /**
@@ -163,7 +167,9 @@ export class BrazilianNfceTwoLineParser implements ReceiptParserStrategy {
 
     // Stop scanning items once footer starts
     const footerIndex = lines.findIndex((l) =>
-      /QTD\.?\s*TOTAL|TOTAL DE ITENS|VALOR TOTAL|UALOR TOTAL|URLOR TOTAL|CHAVE DE ACESSO/i.test(l),
+      /QTD\.?\s*TOTAL|TOTAL DE ITENS|VALOR TOTAL|UALOR TOTAL|URLOR TOTAL|VALOR A PAGAR|UALOR A PAGAR|CHAVE DE ACESSO/i.test(
+        l,
+      ),
     );
     const bodyLines = footerIndex > 0 ? lines.slice(0, footerIndex) : lines;
 
@@ -174,48 +180,53 @@ export class BrazilianNfceTwoLineParser implements ReceiptParserStrategy {
     const startIdx = headerIndex >= 0 ? headerIndex + 1 : 0;
 
     for (let i = startIdx; i < bodyLines.length; i += 1) {
-      const line = bodyLines[i];
+      const cleanLine = stripLeadingBorderNoise(bodyLines[i]);
 
       // Match item header line:
-      // 1) 1-5 char index (or OCR-merged qty+index like 23000) + 4-14 char EAN/code + description
-      // 2) Or clear 3-digit index (001..099) + description when barcode OCR failed
-      const headerWithCode = line.match(
-        /^([A-Za-z0-9?\]!]{1,5})\s+([A-Za-z0-9]{4,14})\s+([A-Za-zÀ-ú].{3,})$/,
+      // 1) 1-5 char index (or OCR-merged qty+index like 23000) + 4-15 char EAN/code + description
+      // 2) Or clear 3-digit index (001..099, including O03) + description when barcode OCR failed
+      const headerWithCode = cleanLine.match(
+        /^([A-Za-z0-9?\]!]{1,5})\s+([A-Za-z0-9]{4,15})\s+([A-Za-zÀ-ú].{3,})$/,
       );
       const headerWithoutCode = !headerWithCode
-        ? line.match(/^(0\d{2})\s+([A-Za-zÀ-ú].{5,})$/)
+        ? cleanLine.match(/^([0Oo][0Oo\d]{2})\s+([A-Za-zÀ-ú].{4,})$/)
         : null;
 
       // Exclude lines that are clearly quantity lines (start with 1,000 / 0,200 / UN / KG)
       const looksLikeQtyLine =
-        /^\d{1,3}[.,]\d{3}\b/.test(line) || /\b(UN|KG|CX|LT)\b\s*[xX*]/i.test(line);
+        /^\d{1,3}[.,]\d{3}\b/.test(cleanLine) ||
+        /\b(UN|KG|CX|LT|PCT)\b\s*[xX*]/i.test(cleanLine);
 
       if ((!headerWithCode && !headerWithoutCode) || looksLikeQtyLine) {
         continue;
       }
 
-      const rawIdx = normalizeOcrDigits((headerWithCode ?? headerWithoutCode)![1]).replace(/\D/g, '');
+      const rawIdx = normalizeOcrDigits((headerWithCode ?? headerWithoutCode)![1]).replace(
+        /\D/g,
+        '',
+      );
       const lineNum = Number.parseInt(rawIdx || String(items.length + 1), 10);
-      const code = headerWithCode ? normalizeOcrDigits(headerWithCode[2]).replace(/\D/g, '') : '';
-      const rawDesc = headerWithCode ? headerWithCode[3] : headerWithoutCode![2];
-      const description = cleanDescription(rawDesc);
+      const code = headerWithCode
+        ? normalizeOcrDigits(headerWithCode[2]).replace(/\D/g, '')
+        : '';
+      let rawDesc = headerWithCode ? headerWithCode[3] : headerWithoutCode![2];
 
-      if (!description || /CNPJ|OLIVENCA|TANCREDO|CUPOM|FISCAL/i.test(description)) {
+      if (/CNPJ|OLIVENCA|TANCREDO|CUPOM|FISCAL/i.test(rawDesc)) {
         continue;
       }
 
       // Inspect next line for quantity, unit, unitPrice, totalPrice (unless next line is itself a new item!)
-      const nextLine = bodyLines[i + 1] ?? '';
-      const nextLooksLikeItem =
-        /^(?:[A-Za-z0-9?\]!]{1,5})\s+\d{6,14}\s+[A-Za-zÀ-ú]/.test(nextLine);
-      const qtySource = nextLooksLikeItem ? '' : nextLine;
+      const cleanNext = stripLeadingBorderNoise(bodyLines[i + 1] ?? '');
+      const nextLooksLikeItem = isItemHeaderLine(cleanNext);
+      const qtySource = nextLooksLikeItem ? '' : cleanNext;
+
       let quantity = 1;
       let unit = 'UN';
       let unitPriceCents = 0;
       let totalPriceCents = 0;
 
       const qtyMatch = qtySource.match(
-        /^([A-Za-z0-9]{1,3}[.,]\d{3})["'`]?\s+([A-Za-z]{2,3})\b/i,
+        /^([A-Za-z0-9]{1,3}[.,][A-Za-z0-9]{3})["'`]?\s*([A-Za-z0-9]{1,4})\b/i,
       );
       if (qtyMatch) {
         const qNorm = normalizeOcrDigits(qtyMatch[1]).replace(',', '.');
@@ -223,8 +234,7 @@ export class BrazilianNfceTwoLineParser implements ReceiptParserStrategy {
         if (Number.isFinite(qParsed) && qParsed > 0 && qParsed < 500) {
           quantity = qParsed;
         }
-        const uRaw = qtyMatch[2].toUpperCase();
-        unit = uRaw === 'ON' || uRaw === 'DK' ? 'UN' : uRaw === 'KA' ? 'KG' : uRaw === 'CK' ? 'CX' : uRaw;
+        unit = ReceiptNormalizer.normalizeUnit(qtyMatch[2], rawDesc);
       }
 
       const pricesOnNext = extractMoneyCandidates(qtySource);
@@ -233,50 +243,57 @@ export class BrazilianNfceTwoLineParser implements ReceiptParserStrategy {
         totalPriceCents = pricesOnNext[pricesOnNext.length - 1].cents;
       } else if (pricesOnNext.length === 1) {
         const only = pricesOnNext[0].cents;
-        // If quantity is ~1, unitPrice == totalPrice; otherwise check if `x` precedes it
         if (Math.abs(quantity - 1) < 0.001) {
           unitPriceCents = only;
           totalPriceCents = only;
-        } else if (/\bx\b/i.test(qtySource.split(String(pricesOnNext[0].formatEmvAmount().replace('.', ',')))[0] ?? '')) {
+        } else if (
+          /\bx\b/i.test(
+            qtySource.split(pricesOnNext[0].formatEmvAmount().replace('.', ','))[0] ?? '',
+          )
+        ) {
           unitPriceCents = only;
-          totalPriceCents = Math.round(only * quantity);
         } else {
           totalPriceCents = only;
-          unitPriceCents = Math.round(only / quantity);
         }
       }
 
-      // Also check trailing price on the same line if OCR collapsed lines
-      if (totalPriceCents === 0) {
-        const sameLinePrices = extractMoneyCandidates(line);
+      // Check trailing price on the same line if OCR collapsed lines
+      if (totalPriceCents === 0 && unitPriceCents === 0) {
+        const sameLinePrices = extractMoneyCandidates(cleanLine);
         if (sameLinePrices.length > 0) {
           totalPriceCents = sameLinePrices[sameLinePrices.length - 1].cents;
-          unitPriceCents = Math.round(totalPriceCents / quantity);
+          rawDesc = rawDesc
+            .replace(/\s+(?:R\$\s*)?[0-9OoIl]{1,4}[.,][0-9OoIl]{2}\s*$/, '')
+            .trim();
         }
       }
 
-      // Math sanity cross-check: if qty * unitPrice != totalPrice by >10%, trust the pair that matches qty
-      if (unitPriceCents > 0 && totalPriceCents > 0 && quantity !== 1) {
-        const expectedTotal = Math.round(quantity * unitPriceCents);
-        if (Math.abs(expectedTotal - totalPriceCents) > Math.max(50, totalPriceCents * 0.15)) {
-          // If total looks like a realistic multiple, keep total; else recompute
-          if (totalPriceCents < unitPriceCents && quantity > 1) {
-            totalPriceCents = expectedTotal;
-          }
-        }
+      const description = ReceiptNormalizer.normalizeDescription(rawDesc);
+      if (!description) {
+        continue;
       }
 
-      if (totalPriceCents > 0 || qtyMatch || headerWithCode) {
-        if (qtyMatch || (!nextLooksLikeItem && pricesOnNext.length > 0)) i += 1; // Consume quantity line
+      const reconciled = ReceiptNormalizer.reconcileItemNumbers({
+        quantity,
+        unitPriceCents,
+        totalPriceCents,
+      });
+
+      if (reconciled.totalPriceCents > 0 || qtyMatch || headerWithCode) {
+        if (qtyMatch || (!nextLooksLikeItem && pricesOnNext.length > 0)) {
+          i += 1; // Consume quantity line
+        }
         items.push({
           lineNumber: items.length + 1 || lineNum,
           code,
           description,
-          quantity,
+          quantity: reconciled.quantity,
           unit,
-          unitPriceCents,
-          totalPriceCents,
-          confidence: totalPriceCents > 0 ? 'high' : 'medium',
+          unitPriceCents: reconciled.unitPriceCents,
+          totalPriceCents: reconciled.totalPriceCents,
+          confidence:
+            reconciled.totalPriceCents > 0 && !reconciled.needsReview ? 'high' : 'medium',
+          needsReview: reconciled.needsReview,
         });
       }
     }
@@ -317,21 +334,33 @@ export class SingleLineReceiptParser implements ReceiptParserStrategy {
       if (/TOTAL|SUBTOTAL|TROCO|DINHEIRO|CARTAO|DEBITO|CREDITO|CNPJ|TRIBUTO/i.test(line)) {
         continue;
       }
-      const match = line.match(/^(?:(\d+)\s*[xX*]\s*)?(.{4,}?)\s+(?:R\$\s*)?(\d{1,4}[.,]\d{2})$/);
+      const match = line.match(
+        /^(?:(\d+)\s*[xX*]\s*)?(.{4,}?)\s+(?:R\$\s*)?(\d{1,4}[.,]\d{2})$/,
+      );
       if (!match) continue;
       const qty = match[1] ? Number.parseInt(match[1], 10) : 1;
       const price = parsePriceToken(match[3]);
       if (!price) continue;
 
+      const description = ReceiptNormalizer.normalizeDescription(match[2]);
+      if (!description) continue;
+
+      const reconciled = ReceiptNormalizer.reconcileItemNumbers({
+        quantity: qty > 0 ? qty : 1,
+        unitPriceCents: 0,
+        totalPriceCents: price.cents,
+      });
+
       items.push({
         lineNumber: items.length + 1,
         code: '',
-        description: cleanDescription(match[2]),
-        quantity: qty > 0 ? qty : 1,
-        unit: 'UN',
-        unitPriceCents: Math.round(price.cents / (qty > 0 ? qty : 1)),
-        totalPriceCents: price.cents,
+        description,
+        quantity: reconciled.quantity,
+        unit: ReceiptNormalizer.normalizeUnit('UN'),
+        unitPriceCents: reconciled.unitPriceCents,
+        totalPriceCents: reconciled.totalPriceCents,
         confidence: 'medium',
+        needsReview: reconciled.needsReview,
       });
     }
 
@@ -368,7 +397,10 @@ export class ReceiptParserEngine {
       }
     }
 
-    const lines = rawText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const lines = rawText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
     const meta = extractStoreMetadata(lines);
     return {
       ...meta,

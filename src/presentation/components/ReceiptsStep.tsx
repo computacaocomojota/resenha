@@ -87,104 +87,131 @@ function EditableReceiptItemRow({
     }
   };
 
-  const needsPriceReview = item.totalPrice.isZero();
+  const parsedQty = parseFlexibleDecimal(qty);
+  const effectiveQty = parsedQty && parsedQty > 0 ? parsedQty : item.quantity;
+  const parsedPrice = Money.parse(price);
+  const effectiveTotalCents =
+    parsedPrice && parsedPrice.cents >= 0 ? parsedPrice.cents : item.totalPrice.cents;
+  const effectiveUnit = unit || item.unit;
+  const liveUnitPrice = Money.fromCents(
+    Math.round(effectiveTotalCents / (effectiveQty > 0 ? effectiveQty : 1)),
+  );
+  const needsReview = item.needsReview || item.totalPrice.isZero();
 
   return (
     <div
-      className={`flex flex-wrap items-center gap-2 px-4 py-2.5 sm:flex-nowrap ${
-        needsPriceReview ? 'bg-[#FEF3C7]/45' : ''
-      }`}
+      data-needs-review={needsReview ? 'true' : undefined}
+      className={`space-y-1.5 px-4 py-2.5 ${needsReview ? 'bg-[#FEF3C7]/45' : ''}`}
     >
-      <input
-        type="text"
-        aria-label={`Descrição do item ${item.lineNumber}`}
-        value={desc}
-        onChange={(e) => setDesc(e.target.value)}
-        onBlur={commitDesc}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') {
-            e.preventDefault();
-            commitDesc();
-          }
-        }}
-        className="min-h-[38px] min-w-[150px] flex-1 rounded-lg border border-transparent bg-transparent px-2 py-1 text-xs font-semibold text-[#1F1C18] hover:border-[#EFE9DF] focus:border-[#D94E28] focus:bg-[#FAF7F2]"
-      />
-
-      <div className="flex w-full items-center justify-end gap-1.5 sm:w-auto">
-        <input
-          type="text"
-          inputMode="decimal"
-          aria-label={`Quantidade de ${item.description}`}
-          value={qty}
-          onChange={(e) => {
-            setQty(e.target.value);
-            const parsed = parseFlexibleDecimal(e.target.value);
-            if (parsed && parsed > 0) {
-              onUpdate(receiptId, item.id, { quantity: parsed });
-            }
-          }}
-          onBlur={commitQty}
-          className="min-h-[38px] w-14 rounded-lg border border-[#EFE9DF] bg-[#FAF7F2] px-1.5 py-1 text-center text-xs font-medium text-[#1F1C18] tabular-money"
-        />
-
-        <select
-          aria-label={`Unidade de ${item.description}`}
-          value={unit}
-          onChange={(e) => {
-            setUnit(e.target.value);
-            onUpdate(receiptId, item.id, { unit: e.target.value });
-          }}
-          className="min-h-[38px] rounded-lg border border-[#EFE9DF] bg-[#FAF7F2] px-1.5 text-[11px] font-semibold text-[#6B6258]"
-        >
-          {!['UN', 'KG', 'CX', 'L', 'PCT'].includes(unit) && (
-            <option value={unit}>{unit}</option>
-          )}
-          <option value="UN">UN</option>
-          <option value="KG">KG</option>
-          <option value="CX">CX</option>
-          <option value="L">L</option>
-          <option value="PCT">PCT</option>
-        </select>
-
-        <div className="relative">
-          <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[10px] font-semibold text-[#6B6258]">
-            R$
-          </span>
+      <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+        <div className="flex w-full min-w-0 items-center gap-1.5 sm:w-auto sm:flex-1">
           <input
             type="text"
-            inputMode="decimal"
-            aria-label={`Valor total de ${item.description}`}
-            value={price}
-            onChange={(e) => {
-              setPrice(e.target.value);
-              const parsed = Money.parse(e.target.value);
-              if (parsed && parsed.cents >= 0) {
-                onUpdate(receiptId, item.id, { totalReais: parsed.reais });
-              }
-            }}
-            onBlur={(e) => commitPrice(e.target.value)}
+            aria-label={`Descrição do item ${item.lineNumber}`}
+            value={desc}
+            onChange={(e) => setDesc(e.target.value)}
+            onBlur={commitDesc}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault();
-                commitPrice(price);
+                commitDesc();
               }
             }}
-            className={`min-h-[38px] w-24 rounded-lg border pl-6 pr-2 py-1 text-right text-xs font-bold text-[#1F1C18] tabular-money ${
-              needsPriceReview
-                ? 'border-[#B45309] bg-[#FFFDF9]'
-                : 'border-[#EFE9DF] bg-[#FAF7F2]'
-            }`}
+            className="min-h-[38px] min-w-0 flex-1 rounded-lg border border-transparent bg-transparent px-2 py-1 text-xs font-semibold text-[#1F1C18] hover:border-[#EFE9DF] focus:border-[#D94E28] focus:bg-[#FAF7F2]"
           />
+          {needsReview && (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[#FEF3C7] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[#92400E] ring-1 ring-[#B45309]/30">
+              <AlertTriangle className="h-3 w-3 text-[#B45309]" aria-hidden="true" />
+              <span>Conferir</span>
+            </span>
+          )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => onRemove(receiptId, item.id)}
-          aria-label={`Remover ${item.description}`}
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#6B6258] hover:bg-[#D94E28]/10 hover:text-[#D94E28]"
-        >
-          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-        </button>
+        <div className="flex w-full flex-wrap items-center justify-end gap-1.5 sm:w-auto sm:flex-nowrap">
+          <input
+            type="text"
+            inputMode="decimal"
+            aria-label={`Quantidade de ${item.description}`}
+            value={qty}
+            onChange={(e) => {
+              setQty(e.target.value);
+              const parsed = parseFlexibleDecimal(e.target.value);
+              if (parsed && parsed > 0) {
+                onUpdate(receiptId, item.id, { quantity: parsed });
+              }
+            }}
+            onBlur={commitQty}
+            className="min-h-[38px] w-14 rounded-lg border border-[#EFE9DF] bg-[#FAF7F2] px-1.5 py-1 text-center text-xs font-medium text-[#1F1C18] tabular-money"
+          />
+
+          <select
+            aria-label={`Unidade de ${item.description}`}
+            value={unit}
+            onChange={(e) => {
+              setUnit(e.target.value);
+              onUpdate(receiptId, item.id, { unit: e.target.value });
+            }}
+            className="min-h-[38px] rounded-lg border border-[#EFE9DF] bg-[#FAF7F2] px-1.5 text-[11px] font-semibold text-[#6B6258]"
+          >
+            {!['UN', 'KG', 'CX', 'L', 'PCT'].includes(unit) && (
+              <option value={unit}>{unit}</option>
+            )}
+            <option value="UN">UN</option>
+            <option value="KG">KG</option>
+            <option value="CX">CX</option>
+            <option value="L">L</option>
+            <option value="PCT">PCT</option>
+          </select>
+
+          <div className="relative">
+            <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[10px] font-semibold text-[#6B6258]">
+              R$
+            </span>
+            <input
+              type="text"
+              inputMode="decimal"
+              aria-label={`Valor total de ${item.description}`}
+              value={price}
+              onChange={(e) => {
+                setPrice(e.target.value);
+                const parsed = Money.parse(e.target.value);
+                if (parsed && parsed.cents >= 0) {
+                  onUpdate(receiptId, item.id, { totalReais: parsed.reais });
+                }
+              }}
+              onBlur={(e) => commitPrice(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  commitPrice(price);
+                }
+              }}
+              className={`min-h-[38px] w-24 rounded-lg border pl-6 pr-2 py-1 text-right text-xs font-bold text-[#1F1C18] tabular-money ${
+                needsReview
+                  ? 'border-[#B45309] bg-[#FFFDF9]'
+                  : 'border-[#EFE9DF] bg-[#FAF7F2]'
+              }`}
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onRemove(receiptId, item.id)}
+            aria-label={`Remover ${item.description}`}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#6B6258] hover:bg-[#D94E28]/10 hover:text-[#D94E28]"
+          >
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 px-2 text-[11px] text-[#6B6258]">
+        <span className="tabular-money">
+          Preço unitário:{' '}
+          <strong className="font-semibold text-[#1F1C18]">
+            {liveUnitPrice.formatBrl()}/{effectiveUnit}
+          </strong>
+        </span>
       </div>
     </div>
   );
@@ -210,6 +237,9 @@ function ReceiptEditorCard({ receipt }: { receipt: Receipt }) {
 
   const discrepancy = receipt.discrepancy();
   const hasDiscrepancy = !discrepancy.isZero() && Math.abs(discrepancy.cents) > 10;
+  const itemsToReviewCount = receipt.items.filter(
+    (item) => item.needsReview || item.totalPrice.isZero(),
+  ).length;
 
   const handleAddItem = () => {
     const parsedPrice = Money.parse(newTotal);
@@ -260,6 +290,19 @@ function ReceiptEditorCard({ receipt }: { receipt: Receipt }) {
             />
             <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-xs text-[#6B6258]">
               <span>{receipt.items.length} itens</span>
+              {itemsToReviewCount > 0 && (
+                <span
+                  role="status"
+                  className="inline-flex items-center gap-1 rounded-full bg-[#FEF3C7] px-2.5 py-0.5 text-[11px] font-bold text-[#92400E] ring-1 ring-[#B45309]/25"
+                >
+                  <AlertTriangle className="h-3 w-3 text-[#B45309]" aria-hidden="true" />
+                  <span>
+                    {itemsToReviewCount === 1
+                      ? '1 item para conferir'
+                      : `${itemsToReviewCount} itens para conferir`}
+                  </span>
+                </span>
+              )}
               {receipt.issuedAt && <span>Data: {receipt.issuedAt}</span>}
               {receipt.accessKey44 && (
                 <span className="truncate font-mono text-[11px]" title={receipt.accessKey44}>

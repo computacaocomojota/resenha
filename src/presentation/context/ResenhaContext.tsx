@@ -42,6 +42,7 @@ export interface ResenhaContextValue {
   state: {
     session: ResenhaSession;
     step: WizardStep;
+    summaryViewerId: string | 'all' | null;
     settlement: SettlementReport;
     scanTasks: ScanTaskStatus[];
     announcement: string;
@@ -49,6 +50,7 @@ export interface ResenhaContextValue {
   };
   actions: {
     setStep: (step: WizardStep) => void;
+    setSummaryViewerId: (id: string | 'all' | null) => void;
     setTitle: (title: string) => void;
     setMode: (mode: SplitMode) => void;
     setActiveParticipant: (participantId: string | null) => void;
@@ -167,6 +169,7 @@ export function ResenhaProvider({
     return 'participants';
   });
   const [scanTasks, setScanTasks] = useState<ScanTaskStatus[]>([]);
+  const [summaryViewerId, setSummaryViewerId] = useState<string | 'all' | null>(null);
   const [announcement, setAnnouncement] = useState('');
 
   const sessionRef = useRef<ResenhaSession>(session);
@@ -271,7 +274,13 @@ export function ResenhaProvider({
 
   const actions: ResenhaContextValue['actions'] = useMemo(
     () => ({
-      setStep,
+      setStep: (nextStep) => {
+        if (nextStep === 'summary') {
+          setSummaryViewerId(null);
+        }
+        setStep(nextStep);
+      },
+      setSummaryViewerId,
       setTitle: (title) => commit((s) => s.setTitle(title)),
       setMode: (mode) => {
         commit((s) => s.setMode(mode));
@@ -412,6 +421,7 @@ export function ResenhaProvider({
         sessionRef.current = decoded;
         repoRef.current.save(decoded);
         setSession(decoded);
+        setSummaryViewerId(null);
         setStep('summary');
         setRevision((r) => r + 1);
         announce(`Resumo de ${decoded.title} carregado.`);
@@ -423,6 +433,7 @@ export function ResenhaProvider({
         sessionRef.current = fresh;
         setScanTasks([]);
         setSession(fresh);
+        setSummaryViewerId(null);
         setStep('participants');
         setRevision((r) => r + 1);
         if (window.location.hash) {
@@ -441,6 +452,7 @@ export function ResenhaProvider({
     state: {
       session,
       step,
+      summaryViewerId,
       settlement,
       scanTasks,
       announcement,

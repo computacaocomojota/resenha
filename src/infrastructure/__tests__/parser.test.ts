@@ -4,12 +4,14 @@ import { Receipt } from '../../domain/receipt/Receipt';
 import { ReceiptItem } from '../../domain/receipt/ReceiptItem';
 import { ResenhaSession } from '../../domain/session/ResenhaSession';
 import { Money } from '../../domain/shared/Money';
+import { ImagePreprocessorPipeline } from '../ocr/ImagePreprocessorPipeline';
 import {
   BrazilianNfceTwoLineParser,
   ReceiptParserEngine,
   SingleLineReceiptParser,
   type ReceiptParserStrategy,
 } from '../ocr/NfceParserStrategy';
+import { ReceiptNormalizer } from '../ocr/ReceiptNormalizer';
 import { UrlShareCodec } from '../persistence/SessionRepository';
 
 const ATAKAREJO_NFCE_OCR = `
@@ -33,6 +35,181 @@ CHAVE DE ACESSO
 2926 1173 8499 5200 1175 6500 1000 1234 5610 0012 3456
 `;
 
+describe('ReceiptNormalizer', () => {
+  it('normalizes store names including Atakarejo OCR variants, artifacts, and Title Case', () => {
+    expect(ReceiptNormalizer.normalizeStoreName('ATAKAREJO DIST DE ALIMENTOS SA')).toBe('Atakarejo');
+    expect(ReceiptNormalizer.normalizeStoreName('ATAKAREJ0 DISTRIBUIDOR')).toBe('Atakarejo');
+    expect(ReceiptNormalizer.normalizeStoreName('ATAKAREJD LTDA')).toBe('Atakarejo');
+    expect(ReceiptNormalizer.normalizeStoreName('| MERCADO DO PORTO LTDA |')).toBe(
+      'Mercado do Porto Ltda',
+    );
+    expect(ReceiptNormalizer.normalizeStoreName('BAR E PETISCARIA MARESIA')).toBe(
+      'Bar e Petiscaria Maresia',
+    );
+    expect(ReceiptNormalizer.normalizeStoreName('Bar do Zé')).toBe('Bar do Zé');
+    expect(ReceiptNormalizer.normalizeStoreName('123456')).toBe('Nota Fiscal');
+  });
+
+  it('maps OCR unit typos to canonical units and uses context for LT', () => {
+    expect(ReceiptNormalizer.normalizeUnit('ON')).toBe('UN');
+    expect(ReceiptNormalizer.normalizeUnit('0N')).toBe('UN');
+    expect(ReceiptNormalizer.normalizeUnit('DK')).toBe('UN');
+    expect(ReceiptNormalizer.normalizeUnit('DN')).toBe('UN');
+    expect(ReceiptNormalizer.normalizeUnit('NN')).toBe('UN');
+
+    expect(ReceiptNormalizer.normalizeUnit('KA')).toBe('KG');
+    expect(ReceiptNormalizer.normalizeUnit('KO')).toBe('KG');
+    expect(ReceiptNormalizer.normalizeUnit('K6')).toBe('KG');
+
+    expect(ReceiptNormalizer.normalizeUnit('CK')).toBe('CX');
+    expect(ReceiptNormalizer.normalizeUnit('C8')).toBe('CX');
+
+    expect(ReceiptNormalizer.normalizeUnit('PCT')).toBe('PCT');
+    expect(ReceiptNormalizer.normalizeUnit('FD')).toBe('PCT');
+
+    expect(ReceiptNormalizer.normalizeUnit('L')).toBe('L');
+    expect(ReceiptNormalizer.normalizeUnit('LT')).toBe('L');
+    expect(ReceiptNormalizer.normalizeUnit('LT', 'CERV LT STELLA ARTOIS 350ML')).toBe('UN');
+  });
+
+  it('expands Brazilian receipt abbreviations, strips trailing OCR noise, and normalizes casing', () => {
+    expect(ReceiptNormalizer.normalizeDescription('CERV LT STELLA ARTOIS 350ML nl |')).toBe(
+      'Cerveja Lata Stella Artois 350ml',
+    );
+    expect(ReceiptNormalizer.normalizeDescription('CERU LT HEINEKEN Z ALC 350ML RR')).toBe(
+      'Cerveja Lata Heineken Z Alcoólico 350ml',
+    );
+    expect(ReceiptNormalizer.normalizeDescription('REPL PET SPRITE 2L LIHAO Ha [')).toBe(
+      'Refri Pet Sprite 2L Limão',
+    );
+    expect(ReceiptNormalizer.normalizeDescription('LIMAO THAITII kg RE')).toBe('Limão Tahiti kg');
+    expect(ReceiptNormalizer.normalizeDescription('LING MISTA CONFIANCA kg')).toBe(
+      'Linguiça Mista Confianca kg',
+    );
+    expect(ReceiptNormalizer.normalizeDescription('CARNE BOV PICANHA kg')).toBe(
+      'Carne Bovina Picanha kg',
+    );
+    expect(ReceiptNormalizer.normalizeDescription('ENERG LT MONSTER 473ML MELANCIA')).toBe(
+      'Energético Lata Monster 473ml Melancia',
+    );
+    expect(ReceiptNormalizer.normalizeDescription('COQ ALC DA ROCA BANAN 900ML')).toBe(
+      'Coquetel Alcoólico da Roca Banan 900ml',
+    );
+    expect(ReceiptNormalizer.normalizeDescription('PAO ZINHO 300G BAG TRAD')).toBe(
+      'Pãozinho 300g Bag Trad',
+    );
+    expect(ReceiptNormalizer.normalizeDescription('AMEND CROC YOKI SALG 800G')).toBe(
+      'Amendoim Croc Yoki Salg 800g',
+    );
+    expect(ReceiptNormalizer.normalizeDescription('SUCO TP MARATA 1L MANGA')).toBe(
+      'Suco TP Maratá 1L Manga',
+    );
+  });
+
+  it('reconciles item numbers mathematically and flags needsReview on missing or inconsistent values', () => {
+    expect(
+      ReceiptNormalizer.reconcileItemNumbers({
+        quantity: 1.044,
+        unitPriceCents: 2209,
+        totalPriceCents: 2306,
+      }),
+    ).toEqual({
+      quantity: 1.044,
+      unitPriceCents: 2209,
+      totalPriceCents: 2306,
+      needsReview: false,
+    });
+
+    expect(
+      ReceiptNormalizer.reconcileItemNumbers({
+        quantity: 3,
+        unitPriceCents: 250,
+        totalPriceCents: 0,
+      }),
+    ).toEqual({
+      quantity: 3,
+      unitPriceCents: 250,
+      totalPriceCents: 750,
+      needsReview: false,
+    });
+
+    expect(
+      ReceiptNormalizer.reconcileItemNumbers({
+        quantity: 2,
+        unitPriceCents: 0,
+        totalPriceCents: 1600,
+      }),
+    ).toEqual({
+      quantity: 2,
+      unitPriceCents: 800,
+      totalPriceCents: 1600,
+      needsReview: false,
+    });
+
+    expect(
+      ReceiptNormalizer.reconcileItemNumbers({
+        quantity: 1,
+        unitPriceCents: 0,
+        totalPriceCents: 0,
+      }),
+    ).toEqual({
+      quantity: 1,
+      unitPriceCents: 0,
+      totalPriceCents: 0,
+      needsReview: true,
+    });
+
+    expect(
+      ReceiptNormalizer.reconcileItemNumbers({
+        quantity: 2,
+        unitPriceCents: 3592,
+        totalPriceCents: 718,
+      }),
+    ).toEqual({
+      quantity: 2,
+      unitPriceCents: 3592,
+      totalPriceCents: 718,
+      needsReview: true,
+    });
+  });
+});
+
+describe('ImagePreprocessorPipeline.computePaperBoundingBox', () => {
+  it('captures the full outer envelope of a tilted receipt without clipping right-edge prices', () => {
+    const width = 400;
+    const height = 400;
+    const data = new Uint8ClampedArray(width * height * 4);
+
+    // Fill background with dark warm tablecloth color
+    for (let i = 0; i < data.length; i += 4) {
+      data[i] = 90;
+      data[i + 1] = 45;
+      data[i + 2] = 40;
+      data[i + 3] = 255;
+    }
+
+    // Draw a tilted neutral bright receipt: shifts from [70..230] at top to [140..330] at bottom
+    for (let y = 20; y < 380; y += 1) {
+      const progress = (y - 20) / 360;
+      const left = Math.round(70 + progress * 70);
+      const right = Math.round(230 + progress * 100);
+      for (let x = left; x <= right; x += 1) {
+        const idx = (y * width + x) * 4;
+        data[idx] = 235;
+        data[idx + 1] = 235;
+        data[idx + 2] = 232;
+      }
+    }
+
+    const box = ImagePreprocessorPipeline.computePaperBoundingBox(data, width, height);
+
+    expect(box.x).toBeLessThanOrEqual(70);
+    expect(box.x + box.width).toBeGreaterThanOrEqual(330);
+    expect(box.y).toBeLessThanOrEqual(20);
+    expect(box.y + box.height).toBeGreaterThanOrEqual(380);
+  });
+});
+
 describe('BrazilianNfceTwoLineParser', () => {
   const parser = new BrazilianNfceTwoLineParser();
 
@@ -52,66 +229,105 @@ describe('BrazilianNfceTwoLineParser', () => {
     expect(result?.items[0]).toEqual({
       lineNumber: 1,
       code: '7891991016230',
-      description: 'CERVEJA LT STELLA ARTOIS 350ML',
+      description: 'Cerveja Lata Stella Artois 350ml',
       quantity: 1,
       unit: 'CX',
       unitPriceCents: 3592,
       totalPriceCents: 3592,
       confidence: 'high',
+      needsReview: false,
     });
 
     expect(result?.items[1]).toEqual({
       lineNumber: 2,
       code: '2000123456789',
-      description: 'CEBOLA BRANCA KG',
+      description: 'Cebola Branca kg',
       quantity: 0.2,
       unit: 'KG',
       unitPriceCents: 383,
       totalPriceCents: 77,
       confidence: 'high',
+      needsReview: false,
     });
 
     expect(result?.items[2]).toEqual({
       lineNumber: 3,
       code: '7891001234567',
-      description: 'CARNE BOVINA PICANHA KG',
+      description: 'Carne Bovina Picanha kg',
       quantity: 2.5,
       unit: 'KG',
       unitPriceCents: 2400,
       totalPriceCents: 6000,
       confidence: 'high',
+      needsReview: false,
     });
 
     expect(result?.items[3]).toEqual({
       lineNumber: 4,
       code: '7894900011517',
-      description: 'REFRI COCA COLA 2L',
+      description: 'Refri Coca Cola 2L',
       quantity: 1,
       unit: 'UN',
       unitPriceCents: 271,
       totalPriceCents: 271,
       confidence: 'high',
+      needsReview: false,
     });
   });
 
-  it('normalizes OCR unit typos (DK -> UN, CK -> CX) and LING abbreviation', () => {
+  it('normalizes OCR unit typos (DK, 0N, K6, C8, DN, NN) and 5-digit product codes', () => {
     const ocr = `
 MERCADO DO PORTO LTDA
-001 7891111222233 LING TOSCANA PCT
+001 7891111222233 LING TOSCANA PCT nl
 1,000 DK x 18,50 18,50
-002 7894444555566 CERV HEINEKEN LATAO
-1,000 CK x 48,00 48,00
-VALOR A PAGAR R$ 66,50
+002 7894444555566 CERU HEINEKEN LATAO RR
+1,000 C8 x 48,00 48,00
+003 72304 LING MISTA CONFIANCA kg
+1,044 K6 x 22,09 T20,50% 23,06
+004 95457 LIHAO THAITI kg [
+0,200 KO x 3,83 I 0,77
+005 7891095911837 AMEND CROC YOKI SALG 800G Ha
+1,000 0N x 27,68 T20,50% 27,68
+VALOR A PAGAR R$ 118,01
 `;
     const result = parser.parse(ocr);
 
     expect(result).not.toBeNull();
-    expect(result?.storeName).toBe('MERCADO DO PORTO LTDA');
-    expect(result?.declaredTotalCents).toBe(6650);
-    expect(result?.items[0].description).toBe('LINGUICA TOSCANA PCT');
-    expect(result?.items[0].unit).toBe('UN');
-    expect(result?.items[1].description).toBe('CERVEJA HEINEKEN LATAO');
-    expect(result?.items[1].unit).toBe('CX');
+    expect(result?.storeName).toBe('Mercado do Porto Ltda');
+    expect(result?.declaredTotalCents).toBe(11801);
+    expect(result?.items).toHaveLength(5);
+    expect(result?.items[0]).toMatchObject({
+      description: 'Linguiça Toscana PCT',
+      unit: 'UN',
+      needsReview: false,
+    });
+    expect(result?.items[1]).toMatchObject({
+      description: 'Cerveja Heineken Latao',
+      unit: 'CX',
+      needsReview: false,
+    });
+    expect(result?.items[2]).toMatchObject({
+      code: '72304',
+      description: 'Linguiça Mista Confianca kg',
+      quantity: 1.044,
+      unit: 'KG',
+      totalPriceCents: 2306,
+      needsReview: false,
+    });
+    expect(result?.items[3]).toMatchObject({
+      code: '95457',
+      description: 'Limão Tahiti kg',
+      quantity: 0.2,
+      unit: 'KG',
+      totalPriceCents: 77,
+      needsReview: false,
+    });
+    expect(result?.items[4]).toMatchObject({
+      description: 'Amendoim Croc Yoki Salg 800g',
+      unit: 'UN',
+      totalPriceCents: 2768,
+      needsReview: false,
+    });
   });
 
   it('handles single price on quantity line with and without multiplication marker', () => {
@@ -125,16 +341,43 @@ VALOR A PAGAR R$ 66,50
 
     expect(result?.items).toHaveLength(2);
     expect(result?.items[0]).toMatchObject({
+      description: 'Agua Mineral 500ml',
       quantity: 3,
       unitPriceCents: 250,
       totalPriceCents: 750,
       confidence: 'high',
+      needsReview: false,
     });
     expect(result?.items[1]).toMatchObject({
+      description: 'Queijo Coalho',
       quantity: 2,
       unitPriceCents: 800,
       totalPriceCents: 1600,
       confidence: 'high',
+      needsReview: false,
+    });
+  });
+
+  it('flags needsReview when item price is missing or math is inconsistent', () => {
+    const ocr = `
+001 7891111111111 ENERGETICO SEM PRECO
+002 7892222222222 CERV LT STELLA ARTOIS 350ML
+2,000 CX x 35,92 F 7,18
+`;
+    const result = parser.parse(ocr);
+
+    expect(result?.items).toHaveLength(2);
+    expect(result?.items[0]).toMatchObject({
+      totalPriceCents: 0,
+      confidence: 'medium',
+      needsReview: true,
+    });
+    expect(result?.items[1]).toMatchObject({
+      quantity: 2,
+      unitPriceCents: 3592,
+      totalPriceCents: 718,
+      confidence: 'medium',
+      needsReview: true,
     });
   });
 
@@ -147,12 +390,14 @@ UALOR TOTAL R$ 30,00
     const result = parser.parse(ocr);
 
     expect(result).not.toBeNull();
+    expect(result?.storeName).toBe('Supermercado Central');
     expect(result?.declaredTotalCents).toBe(3000);
     expect(result?.items).toHaveLength(1);
     expect(result?.items[0]).toMatchObject({
-      description: 'GELO FILTRADO 5KG 15,00',
+      description: 'Gelo Filtrado 5kg',
       unitPriceCents: 1500,
       totalPriceCents: 1500,
+      needsReview: false,
     });
     expect(result?.warnings).toHaveLength(1);
     expect(result?.warnings[0]).toContain('Soma extraída');
@@ -172,7 +417,7 @@ VALOR TOTAL R$ 0,00
 describe('SingleLineReceiptParser', () => {
   const parser = new SingleLineReceiptParser();
 
-  it('parses single-line restaurant items with quantities, currency symbols, and skips summary lines', () => {
+  it('parses single-line restaurant items with normalized descriptions and skips summary lines', () => {
     const ocr = `
 BAR E PETISCARIA MARESIA
 CNPJ: 12.345.678/0001-99
@@ -189,7 +434,7 @@ VALOR TOTAL R$ 204,90
 
     expect(result).not.toBeNull();
     expect(result?.strategyUsed).toBe('SingleLineReceiptParser');
-    expect(result?.storeName).toBe('BAR E PETISCARIA MARESIA');
+    expect(result?.storeName).toBe('Bar e Petiscaria Maresia');
     expect(result?.cnpj).toBe('12.345.678/0001-99');
     expect(result?.issuedAt).toBe('28/11/2026');
     expect(result?.declaredTotalCents).toBe(20490);
@@ -206,13 +451,15 @@ VALOR TOTAL R$ 204,90
       unitPriceCents: 1400,
       totalPriceCents: 2800,
       confidence: 'medium',
+      needsReview: false,
     });
     expect(result?.items[1]).toMatchObject({
       lineNumber: 2,
-      description: 'CERVEJA Garrafa 600ml',
+      description: 'Cerveja Garrafa 600ml',
       quantity: 3,
       unitPriceCents: 1500,
       totalPriceCents: 4500,
+      needsReview: false,
     });
     expect(result?.items[2]).toMatchObject({
       lineNumber: 3,
@@ -220,6 +467,7 @@ VALOR TOTAL R$ 204,90
       quantity: 1,
       unitPriceCents: 8990,
       totalPriceCents: 8990,
+      needsReview: false,
     });
     expect(result?.items[3]).toMatchObject({
       lineNumber: 4,
@@ -227,6 +475,7 @@ VALOR TOTAL R$ 204,90
       quantity: 1,
       unitPriceCents: 4200,
       totalPriceCents: 4200,
+      needsReview: false,
     });
   });
 
@@ -273,7 +522,7 @@ TOTAL R$ 170,50
     const result = engine.parse(restaurantReceipt);
 
     expect(result.strategyUsed).toBe('SingleLineReceiptParser');
-    expect(result.storeName).toBe('RESTAURANTE SABOR BAIANO');
+    expect(result.storeName).toBe('Restaurante Sabor Baiano');
     expect(result.items).toHaveLength(3);
     expect(result.items.map((i) => i.description)).toEqual([
       'Moqueca de Peixe',
@@ -313,12 +562,13 @@ IMAGEM BORRADA SEM ITENS LEGIVEIS
           {
             lineNumber: 1,
             code: '1',
-            description: 'ITEM TESTE',
+            description: 'Item Teste',
             quantity: 1,
             unit: 'UN',
             unitPriceCents: 1000,
             totalPriceCents: 1000,
             confidence: 'high',
+            needsReview: false,
           },
         ],
         warnings: [],
@@ -370,7 +620,7 @@ describe('UrlShareCodec', () => {
           id: 'item_1',
           lineNumber: 1,
           code: '7891991016230',
-          description: 'CERVEJA LT STELLA ARTOIS 350ML',
+          description: 'Cerveja Lata Stella Artois 350ml',
           quantity: 1,
           unit: 'CX',
           unitPrice: Money.fromCents(3592),
@@ -381,7 +631,7 @@ describe('UrlShareCodec', () => {
           id: 'item_2',
           lineNumber: 2,
           code: '7891001234567',
-          description: 'CARNE BOVINA PICANHA KG',
+          description: 'Carne Bovina Picanha kg',
           quantity: 2.5,
           unit: 'KG',
           unitPrice: Money.fromCents(2400),

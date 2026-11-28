@@ -106,6 +106,7 @@ export class TesseractOcrService {
           unit: it.unit,
           unitPrice: Money.fromCents(it.unitPriceCents),
           totalPrice: Money.fromCents(it.totalPriceCents),
+          needsReview: it.needsReview,
         }),
     );
 

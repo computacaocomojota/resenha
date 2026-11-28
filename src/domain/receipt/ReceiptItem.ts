@@ -11,6 +11,7 @@ export interface ReceiptItemSnapshot {
   unit: string;
   unitPriceCents: number;
   totalPriceCents: number;
+  needsReview?: boolean;
   allocationMode?: ItemAllocationMode;
   /**
    * Maps participantId -> claimed units (in 'by_quantity' mode) or share weight (in 'by_consumers' mode).
@@ -32,6 +33,7 @@ export class ReceiptItem {
   private _unit: string;
   private _unitPrice: Money;
   private _totalPrice: Money;
+  private _needsReview: boolean;
   private _allocationMode: ItemAllocationMode;
   private _claims: Map<string, number>;
 
@@ -44,6 +46,7 @@ export class ReceiptItem {
     unit?: string;
     unitPrice?: Money;
     totalPrice: Money;
+    needsReview?: boolean;
     allocationMode?: ItemAllocationMode;
     claims?: Record<string, number>;
   }) {
@@ -60,6 +63,7 @@ export class ReceiptItem {
     this._unitPrice =
       params.unitPrice ??
       Money.fromCents(Math.round(params.totalPrice.cents / this._quantity));
+    this._needsReview = params.needsReview ?? false;
     this._allocationMode =
       params.allocationMode ??
       (ReceiptItem.supportsDiscreteLimit(this._quantity, this._unit)
@@ -105,6 +109,10 @@ export class ReceiptItem {
 
   get totalPrice(): Money {
     return this._totalPrice;
+  }
+
+  get needsReview(): boolean {
+    return this._needsReview;
   }
 
   get allocationMode(): ItemAllocationMode {
@@ -259,6 +267,9 @@ export class ReceiptItem {
     }
     if (params.totalPrice !== undefined) {
       this._totalPrice = params.totalPrice;
+      if (params.totalPrice.isPositive()) {
+        this._needsReview = false;
+      }
     }
     this._unitPrice = Money.fromCents(
       Math.round(this._totalPrice.cents / this._quantity),
@@ -333,6 +344,7 @@ export class ReceiptItem {
       unit: this._unit,
       unitPriceCents: this._unitPrice.cents,
       totalPriceCents: this._totalPrice.cents,
+      needsReview: this._needsReview,
       allocationMode: this._allocationMode,
       claims: Object.fromEntries(this._claims.entries()),
     };
@@ -348,6 +360,7 @@ export class ReceiptItem {
       unit: snapshot.unit,
       unitPrice: Money.fromCents(snapshot.unitPriceCents),
       totalPrice: Money.fromCents(snapshot.totalPriceCents),
+      needsReview: snapshot.needsReview,
       allocationMode: snapshot.allocationMode,
       claims: snapshot.claims,
     });

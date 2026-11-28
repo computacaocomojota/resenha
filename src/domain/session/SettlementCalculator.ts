@@ -30,6 +30,24 @@ export interface PixTransferInstruction {
   brCodePayload: string;
 }
 
+export interface DirectReceiptPayment {
+  id: string;
+  fromParticipantId: string;
+  toParticipantId?: string;
+  toReceiverId?: string;
+  toName: string;
+  pixKeyFormatted?: string;
+  pixKeyTypeLabel?: string;
+  amount: Money;
+  brCodePayload?: string;
+  receiptTitles: string[];
+  itemLines: Array<{
+    receiptTitle: string;
+    itemDescription: string;
+    share: Money;
+  }>;
+}
+
 export interface SettlementReport {
   totalConsumedAssigned: Money;
   totalUnassigned: Money;
@@ -37,6 +55,7 @@ export interface SettlementReport {
   participantSummaries: ParticipantShareSummary[];
   receiverTargets: Map<string, Money>;
   transfers: PixTransferInstruction[];
+  directPaymentsByParticipant: Map<string, DirectReceiptPayment[]>;
 }
 
 /**
@@ -127,6 +146,13 @@ export class SettlementCalculator {
       sessionTitle,
     );
 
+    const directPaymentsByParticipant = SettlementCalculator.buildDirectReceiptPayments(
+      participants,
+      receipts,
+      pixReceivers,
+      receiverTargets,
+    );
+
     return {
       totalConsumedAssigned,
       totalUnassigned,
@@ -134,7 +160,151 @@ export class SettlementCalculator {
       participantSummaries,
       receiverTargets,
       transfers,
+      directPaymentsByParticipant,
     };
+  }
+
+  /**
+   * Computes who each participant needs to pay based strictly on which receipt(s)
+   * their consumed items belong to (`receipt.paidByParticipantId`).
+   * Receipts without an explicit buyer fall back to the configured Pix receivers.
+   */
+  private static buildDirectReceiptPayments(
+    participants: readonly Participant[],
+    receipts: readonly Receipt[],
+    pixReceivers: readonly PixReceiver[],
+    receiverTargets: Map<string, Money>,
+  ): Map<string, DirectReceiptPayment[]> {
+    const result = new Map<string, DirectReceiptPayment[]>();
+    const participantMap = new Map(participants.map((p) => [p.id, p]));
+    const receiverByParticipant = new Map<string, PixReceiver>();
+    for (const rx of pixReceivers) {
+      if (rx.linkedParticipantId && !receiverByParticipant.has(rx.linkedParticipantId)) {
+        receiverByParticipant.set(rx.linkedParticipantId, rx);
+      }
+    }
+
+    for (const participant of participants) {
+      const byBuyer = new Map<
+        string,
+        {
+          amountCents: number;
+          receiptTitles: Set<string>;
+          itemLines: DirectReceiptPayment['itemLines'];
+        }
+      >();
+      let unlinkedCents = 0;
+      const unlinkedReceipts = new Set<string>();
+      const unlinkedLines: DirectReceiptPayment['itemLines'] = [];
+
+      for (const receipt of receipts) {
+        const totals = receipt.computeParticipantTotals();
+        const owedOnReceipt = totals.get(participant.id);
+        if (!owedOnReceipt || !owedOnReceipt.isPositive()) continue;
+
+        const itemsOnReceipt: DirectReceiptPayment['itemLines'] = [];
+        for (const item of receipt.items) {
+          const share = item.computeShares().get(participant.id);
+          if (share && share.isPositive()) {
+            itemsOnReceipt.push({
+              receiptTitle: receipt.storeName,
+              itemDescription: item.description,
+              share,
+            });
+          }
+        }
+
+        const buyerId = receipt.paidByParticipantId;
+        if (buyerId) {
+          if (buyerId === participant.id) {
+            // Consumed from a receipt they paid themselves — no self-Pix needed
+            continue;
+          }
+          const bucket = byBuyer.get(buyerId) ?? {
+            amountCents: 0,
+            receiptTitles: new Set<string>(),
+            itemLines: [],
+          };
+          bucket.amountCents += owedOnReceipt.cents;
+          bucket.receiptTitles.add(receipt.storeName);
+          bucket.itemLines.push(...itemsOnReceipt);
+          byBuyer.set(buyerId, bucket);
+        } else {
+          unlinkedCents += owedOnReceipt.cents;
+          unlinkedReceipts.add(receipt.storeName);
+          unlinkedLines.push(...itemsOnReceipt);
+        }
+      }
+
+      const payments: DirectReceiptPayment[] = [];
+
+      for (const [buyerId, bucket] of byBuyer.entries()) {
+        const buyerName = participantMap.get(buyerId)?.name ?? 'Comprador';
+        const rx = receiverByParticipant.get(buyerId);
+        const amount = Money.fromCents(bucket.amountCents);
+        const brCodePayload = rx
+          ? new PixBrCodeBuilder()
+              .withPixKey(rx.pixKey)
+              .withReceiverName(rx.name)
+              .withCity(rx.city)
+              .withAmount(amount)
+              .withTxId(`RES${payments.length + 1}`)
+              .build()
+          : undefined;
+
+        payments.push({
+          id: `${participant.id}->buyer:${buyerId}`,
+          fromParticipantId: participant.id,
+          toParticipantId: buyerId,
+          toReceiverId: rx?.id,
+          toName: rx?.name ?? buyerName,
+          pixKeyFormatted: rx?.pixKey.raw,
+          pixKeyTypeLabel: rx?.pixKey.typeLabel,
+          amount,
+          brCodePayload,
+          receiptTitles: Array.from(bucket.receiptTitles),
+          itemLines: bucket.itemLines,
+        });
+      }
+
+      if (unlinkedCents > 0 && pixReceivers.length > 0) {
+        const eligible = pixReceivers.filter(
+          (r) => r.linkedParticipantId !== participant.id,
+        );
+        const targets = eligible.length > 0 ? eligible : pixReceivers;
+        const weights = targets.map((r) => Math.max(1, receiverTargets.get(r.id)?.cents ?? 1));
+        const split = Money.fromCents(unlinkedCents).allocateProportional(weights);
+
+        targets.forEach((rx, idx) => {
+          const shareAmount = split[idx];
+          if (!shareAmount.isPositive() || rx.linkedParticipantId === participant.id) return;
+          const brCodePayload = new PixBrCodeBuilder()
+            .withPixKey(rx.pixKey)
+            .withReceiverName(rx.name)
+            .withCity(rx.city)
+            .withAmount(shareAmount)
+            .withTxId(`RESU${idx + 1}`)
+            .build();
+          payments.push({
+            id: `${participant.id}->rx:${rx.id}`,
+            fromParticipantId: participant.id,
+            toParticipantId: rx.linkedParticipantId,
+            toReceiverId: rx.id,
+            toName: rx.name,
+            pixKeyFormatted: rx.pixKey.raw,
+            pixKeyTypeLabel: rx.pixKey.typeLabel,
+            amount: shareAmount,
+            brCodePayload,
+            receiptTitles: Array.from(unlinkedReceipts),
+            itemLines: unlinkedLines,
+          });
+        });
+      }
+
+      result.set(participant.id, payments);
+    }
+
+    return result;
   }
 
   private static computeReceiverTargets(

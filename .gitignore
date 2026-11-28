@@ -10,3 +10,4 @@ playwright/.cache
 coverage
 *.traineddata
 *.tsbuildinfo
+notas-extraidas/

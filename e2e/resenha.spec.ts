@@ -172,16 +172,15 @@ test.describe('Resenha — Validação passo a passo de edição e fluxo complet
     await page.getByRole('button', { name: /Lucas Silva 1 itens/i }).click();
     await expect(page.getByText('Picanha Premium')).toBeVisible();
 
-    // Abrir Sessão de Resumo Transparente e copiar o código de acesso
+    // Abrir Sessão de Resumo Transparente -> tela de seleção "Quem é você?" -> ver código
     await page.getByRole('button', { name: /Abrir resumo transparente/i }).click();
-    await expect(page.getByText(/Sessão de Resumo · Transparência/i)).toBeVisible();
-    await expect(page.getByText('Auditoria transparente por nota fiscal')).toBeVisible();
+    await expect(page.getByRole('heading', { name: /Quem é você nesta resenha\?/i })).toBeVisible();
     const accessCode = (
       await page.getByTestId('summary-access-code').textContent()
     )?.trim() ?? '';
     expect(accessCode.startsWith('RSN2-')).toBe(true);
 
-    // Simular outro amigo abrindo o app zerado e acessando a sessão pelo código
+    // Simular outro amigo (Lucas Silva) abrindo o app zerado e acessando a sessão pelo código
     await page.getByRole('button', { name: 'Iniciar nova resenha' }).click();
     await expect(page.getByRole('heading', { name: /Quem participou da resenha\?/i })).toBeVisible();
 
@@ -189,8 +188,18 @@ test.describe('Resenha — Validação passo a passo de edição e fluxo complet
     await page.getByLabel('Acessar sessão de resumo com código').fill(accessCode);
     await page.getByRole('button', { name: 'Abrir resumo' }).click();
 
-    await expect(page.getByText(/Sessão de Resumo · Transparência/i)).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Churrasco na Praia' })).toBeVisible();
+    // Lucas Silva seleciona seu próprio nome na lista
+    await expect(page.getByRole('heading', { name: /Quem é você nesta resenha\?/i })).toBeVisible();
+    await page.getByRole('button', { name: /Lucas Silva/i }).click();
+
+    // Deve ver o resumo do que ele consumiu (Picanha Premium = R$ 40,00) e apenas a chave Pix do João (quem comprou a nota)
+    await expect(page.getByRole('heading', { name: 'Resumo de Lucas Silva' })).toBeVisible();
+    await expect(page.getByText('Picanha Premium').first()).toBeVisible();
+    await expect(page.getByText(/joao@resenha\.com\.br/)).toBeVisible();
+    await expect(page.getByText(/maria@pix\.com/)).toHaveCount(0);
+
+    // Deve conseguir ver o resumo dos outros participantes e a auditoria completa também
+    await page.getByRole('tab', { name: 'Ver resumo dos outros' }).click();
     await expect(page.getByText('Auditoria transparente por nota fiscal')).toBeVisible();
     await expect(page.getByText('2 UN · Cerveja Artesanal')).toBeVisible();
 
@@ -212,14 +221,34 @@ test.describe('Resenha — Validação passo a passo de edição e fluxo complet
     await expect(page.getByText(/itens extraídos/i)).toBeVisible({ timeout: 60_000 });
     await expect(page.getByLabel('Nome do estabelecimento ou nota')).toHaveValue(/Atakarejo/i);
 
-    // Editar item extraído pelo OCR (corrigindo descrição e valor)
+    // Verificar exibição de preço unitário estruturado e ausência de overflow horizontal
+    await expect(page.getByText(/Preço unitário:/i).first()).toBeVisible();
+    await expect(page.getByText(/R\$\s*\d+,\d{2}\/[A-Z]{1,4}/).first()).toBeVisible();
+    const hasHorizontalOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+    );
+    expect(hasHorizontalOverflow).toBe(false);
+
+    // Editar item extraído pelo OCR (corrigindo descrição, quantidade, unidade e valor)
     const firstDesc = page.getByLabel('Descrição do item 1');
     await firstDesc.fill('Stella Artois 350ml CX');
     await firstDesc.blur();
 
+    const firstQty = page.getByLabel('Quantidade de Stella Artois 350ml CX');
+    await firstQty.fill('2');
+    await firstQty.blur();
+
+    await page.getByLabel('Unidade de Stella Artois 350ml CX').selectOption('CX');
+
     const firstPrice = page.getByLabel('Valor total de Stella Artois 350ml CX');
     await firstPrice.fill('71,84');
     await firstPrice.blur();
+
+    await expect(page.getByText(/R\$\s*35,92\/CX/).first()).toBeVisible();
+    const hasOverflowAfterEdit = await page.evaluate(
+      () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+    );
+    expect(hasOverflowAfterEdit).toBe(false);
 
     await page.getByRole('button', { name: /Dividir \d+ itens/i }).click();
     await expect(page.getByText('Stella Artois 350ml CX')).toBeVisible();

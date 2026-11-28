@@ -194,4 +194,79 @@ describe('ResenhaSession & Multi-Pix SettlementCalculator', () => {
     expect(consumerShares.get('joao')?.cents).toBe(1000);
     expect(consumerShares.get('maria')?.cents).toBe(1000);
   });
+
+  it('computes direct receipt-based Pix obligations only for receipts consumed by each friend', () => {
+    const session = new ResenhaSession({ title: 'Churrasco' });
+    const joao = session.addParticipant('Joao');
+    const maria = session.addParticipant('Maria');
+    const lucas = session.addParticipant('Lucas');
+
+    // Nota 1 paga por Joao (Picanha dividida pelos 3 -> 40 cada)
+    session.addReceipt(
+      new Receipt({
+        id: 'rec_joao',
+        title: 'Acougue',
+        paidByParticipantId: joao.id,
+        items: [
+          new ReceiptItem({
+            id: 'i1',
+            lineNumber: 1,
+            description: 'Picanha',
+            totalPrice: Money.fromReais(120),
+            claims: { [joao.id]: 1, [maria.id]: 1, [lucas.id]: 1 },
+          }),
+        ],
+      }),
+    );
+
+    // Nota 2 paga por Maria (Heineken consumida apenas por Maria e Joao -> 20 cada)
+    session.addReceipt(
+      new Receipt({
+        id: 'rec_maria',
+        title: 'Bebidas',
+        paidByParticipantId: maria.id,
+        items: [
+          new ReceiptItem({
+            id: 'i2',
+            lineNumber: 1,
+            description: 'Heineken',
+            totalPrice: Money.fromReais(40),
+            claims: { [joao.id]: 1, [maria.id]: 1 },
+          }),
+        ],
+      }),
+    );
+
+    session.addPixReceiver({
+      name: 'Joao',
+      pixKeyRaw: 'joao@pix.com',
+      linkedParticipantId: joao.id,
+    });
+    session.addPixReceiver({
+      name: 'Maria',
+      pixKeyRaw: 'maria@pix.com',
+      linkedParticipantId: maria.id,
+    });
+
+    const report = session.calculateSettlement();
+
+    // Lucas só consumiu item da nota paga por Joao -> deve pagar apenas a Joao (não vê Pix da Maria)
+    const lucasPayments = report.directPaymentsByParticipant.get(lucas.id) ?? [];
+    expect(lucasPayments).toHaveLength(1);
+    expect(lucasPayments[0].toName).toBe('Joao');
+    expect(lucasPayments[0].amount.cents).toBe(4000);
+    expect(lucasPayments[0].pixKeyFormatted).toBe('joao@pix.com');
+
+    // Joao consumiu item da nota da Maria -> paga 20 para Maria (e não paga a si mesmo pela Nota 1)
+    const joaoPayments = report.directPaymentsByParticipant.get(joao.id) ?? [];
+    expect(joaoPayments).toHaveLength(1);
+    expect(joaoPayments[0].toName).toBe('Maria');
+    expect(joaoPayments[0].amount.cents).toBe(2000);
+
+    // Maria consumiu item da nota do Joao -> paga 40 para Joao
+    const mariaPayments = report.directPaymentsByParticipant.get(maria.id) ?? [];
+    expect(mariaPayments).toHaveLength(1);
+    expect(mariaPayments[0].toName).toBe('Joao');
+    expect(mariaPayments[0].amount.cents).toBe(4000);
+  });
 });
