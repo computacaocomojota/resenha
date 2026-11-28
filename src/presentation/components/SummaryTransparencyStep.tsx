@@ -111,13 +111,22 @@ export function SummaryTransparencyStep() {
           </div>
         </div>
 
-        {/* Código compartilhável */}
+        {/* Código compartilhável compacto */}
         <div className="mt-4 rounded-xl border border-[#EFE9DF] bg-[#FAF7F2] p-3">
-          <div className="flex items-center gap-1.5 text-xs font-bold text-[#1F1C18]">
-            <KeyRound className="h-3.5 w-3.5 text-[#D94E28]" aria-hidden="true" />
-            <span>Código de acesso para qualquer pessoa conferir os valores</span>
+          <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#1F1C18]">
+            <span className="inline-flex items-center gap-1.5">
+              <KeyRound className="h-3.5 w-3.5 text-[#D94E28]" aria-hidden="true" />
+              <span>Código compacto do resumo</span>
+            </span>
+            <span className="text-[11px] font-medium text-[#6B6258] tabular-money">
+              {accessCode.length} caracteres
+            </span>
           </div>
-          <p className="mt-1 break-all rounded-lg bg-[#FFFDF9] px-2.5 py-2 font-mono text-[11px] text-[#6B6258] select-all">
+          <p
+            data-testid="summary-access-code"
+            className="mt-1.5 truncate rounded-lg bg-[#FFFDF9] px-2.5 py-2 font-mono text-xs text-[#1F1C18] select-all"
+            title={accessCode}
+          >
             {accessCode}
           </p>
           <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">

@@ -177,9 +177,9 @@ test.describe('Resenha — Validação passo a passo de edição e fluxo complet
     await expect(page.getByText(/Sessão de Resumo · Transparência/i)).toBeVisible();
     await expect(page.getByText('Auditoria transparente por nota fiscal')).toBeVisible();
     const accessCode = (
-      await page.locator('p.font-mono.select-all').textContent()
+      await page.getByTestId('summary-access-code').textContent()
     )?.trim() ?? '';
-    expect(accessCode.startsWith('RSN1-')).toBe(true);
+    expect(accessCode.startsWith('RSN2-')).toBe(true);
 
     // Simular outro amigo abrindo o app zerado e acessando a sessão pelo código
     await page.getByRole('button', { name: 'Iniciar nova resenha' }).click();

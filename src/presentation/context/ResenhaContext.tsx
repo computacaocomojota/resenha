@@ -156,7 +156,10 @@ export function ResenhaProvider({
 
   const [revision, setRevision] = useState(0);
   const [step, setStep] = useState<WizardStep>(() => {
-    if (typeof window !== 'undefined' && window.location.hash.startsWith('#resumo=')) {
+    if (
+      typeof window !== 'undefined' &&
+      (window.location.hash.startsWith('#r=') || window.location.hash.startsWith('#resumo='))
+    ) {
       return 'summary';
     }
     if (session.receipts.length > 0 && session.participants.length > 0) return 'split';

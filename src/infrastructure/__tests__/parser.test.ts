@@ -408,32 +408,24 @@ describe('UrlShareCodec', () => {
     expect(decodedResult).not.toBeNull();
     expect(decodedResult?.isSummaryView).toBe(false);
     const decoded = decodedResult!.session;
-    expect(decoded.id).toBe('resenha_test_1');
     expect(decoded.title).toBe('Churrasco da Praia');
     expect(decoded.mode).toBe('admin_assign');
-    expect(decoded.activeParticipantId).toBe(maria.id);
 
-    expect(decoded.participants.map((p) => ({ id: p.id, name: p.name }))).toEqual([
-      { id: joao.id, name: 'Joao' },
-      { id: maria.id, name: 'Maria' },
-    ]);
+    expect(decoded.participants.map((p) => p.name)).toEqual(['Joao', 'Maria']);
+    const [decodedJoao, decodedMaria] = decoded.participants;
 
     expect(decoded.receipts).toHaveLength(1);
     const decodedReceipt = decoded.receipts[0];
     expect(decodedReceipt.storeName).toBe('Atakarejo');
-    expect(decodedReceipt.cnpj).toBe('73.849.952/0011-75');
-    expect(decodedReceipt.issuedAt).toBe('28/11/2026');
-    expect(decodedReceipt.accessKey44).toBe('29261173849952001175650010001234561000123456');
-    expect(decodedReceipt.declaredTotal.cents).toBe(9940);
     expect(decodedReceipt.extraFee.cents).toBe(500);
     expect(decodedReceipt.discount.cents).toBe(200);
-    expect(decodedReceipt.paidByParticipantId).toBe(joao.id);
+    expect(decodedReceipt.paidByParticipantId).toBe(decodedJoao.id);
     expect(decodedReceipt.thumbnailDataUrl).toBeUndefined();
     expect(decodedReceipt.rawOcrText).toBeUndefined();
 
     expect(decodedReceipt.items).toHaveLength(2);
-    expect(decodedReceipt.items[1].getClaimWeight(joao.id)).toBe(2);
-    expect(decodedReceipt.items[1].getClaimWeight(maria.id)).toBe(1);
+    expect(decodedReceipt.items[1].getClaimWeight(decodedJoao.id)).toBe(2);
+    expect(decodedReceipt.items[1].getClaimWeight(decodedMaria.id)).toBe(1);
 
     const originalReport = session.calculateSettlement();
     const decodedReport = decoded.calculateSettlement();
@@ -444,14 +436,18 @@ describe('UrlShareCodec', () => {
       originalReport.transfers.map((t) => t.amount.cents),
     );
 
-    // Also verify RSN1 access code & #resumo= URL view
+    // Verify compact RSN2 access code & #r= summary URL view
     const accessCode = UrlShareCodec.encodeAccessCode(session);
-    expect(accessCode.startsWith('RSN1-')).toBe(true);
+    expect(accessCode.startsWith('RSN2-')).toBe(true);
+    const legacyLength = `RSN1-${LZString.compressToEncodedURIComponent(JSON.stringify(session.toSnapshot()))}`.length;
+    expect(accessCode.length).toBeLessThan(legacyLength);
+
     const fromCode = UrlShareCodec.decodeAccessCode(accessCode);
     expect(fromCode?.title).toBe('Churrasco da Praia');
     expect(fromCode?.receipts[0].items).toHaveLength(2);
 
     const summaryUrl = UrlShareCodec.encodeToUrl(session, 'summary');
+    expect(summaryUrl).toContain('#r=');
     const summaryDecoded = UrlShareCodec.decodeFromHash(new URL(summaryUrl).hash);
     expect(summaryDecoded?.isSummaryView).toBe(true);
     expect(summaryDecoded?.session.title).toBe('Churrasco da Praia');

@@ -32,7 +32,7 @@ function ResenhaShell() {
       setCodeInput('');
       setCodeDrawerOpen(false);
     } else {
-      setCodeError('Código inválido ou não encontrado. Cole o código completo (RSN1-...) ou o link.');
+      setCodeError('Código inválido ou não encontrado. Cole o código (RSN2-... / RES-...) ou o link.');
     }
   };
 
@@ -116,7 +116,7 @@ function ResenhaShell() {
                   setCodeInput(e.target.value);
                   setCodeError('');
                 }}
-                placeholder="Cole o código RSN1-... ou RES-..."
+                placeholder="Cole o código RSN2-... ou RES-..."
                 className="min-h-[42px] flex-1 rounded-xl border border-[#EFE9DF] bg-[#FAF7F2] px-3 font-mono text-xs text-[#1F1C18]"
               />
               <button
