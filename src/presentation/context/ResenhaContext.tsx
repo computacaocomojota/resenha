@@ -10,7 +10,7 @@ import {
 } from 'react';
 import { PixReceiver } from '../../domain/pix/PixReceiver';
 import { Receipt } from '../../domain/receipt/Receipt';
-import { ReceiptItem } from '../../domain/receipt/ReceiptItem';
+import { ReceiptItem, type ItemAllocationMode } from '../../domain/receipt/ReceiptItem';
 import { Participant } from '../../domain/session/Participant';
 import { ResenhaSession, type SplitMode } from '../../domain/session/ResenhaSession';
 import type { SettlementReport } from '../../domain/session/SettlementCalculator';
@@ -85,6 +85,11 @@ export interface ResenhaContextValue {
       itemId: string,
       participantId: string,
       weight: number,
+    ) => void;
+    setItemAllocationMode: (
+      receiptId: string,
+      itemId: string,
+      mode: ItemAllocationMode,
     ) => void;
     assignItemEquallyToAll: (receiptId: string, itemId: string) => void;
     clearItemClaims: (receiptId: string, itemId: string) => void;
@@ -354,6 +359,8 @@ export function ResenhaProvider({
         commit((s) =>
           s.findReceipt(receiptId)?.findItem(itemId)?.setParticipantWeight(participantId, weight),
         ),
+      setItemAllocationMode: (receiptId, itemId, mode) =>
+        commit((s) => s.findReceipt(receiptId)?.findItem(itemId)?.setAllocationMode(mode)),
       assignItemEquallyToAll: (receiptId, itemId) =>
         commit((s) => {
           const ids = s.participants.map((p) => p.id);

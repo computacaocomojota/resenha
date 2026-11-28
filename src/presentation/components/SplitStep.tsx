@@ -12,6 +12,7 @@ export function SplitStep() {
       updateItem,
       toggleItemParticipant,
       setItemParticipantWeight,
+      setItemAllocationMode,
       assignItemEquallyToAll,
       clearItemClaims,
       assignAllUnassignedEqually,
@@ -27,7 +28,7 @@ export function SplitStep() {
 
   const totalItemsCount = receipts.reduce((acc, r) => acc + r.items.length, 0);
   const unassignedCount = receipts.reduce(
-    (acc, r) => acc + r.items.filter((i) => !i.isAssigned()).length,
+    (acc, r) => acc + r.items.filter((i) => !i.isFullyAssigned()).length,
     0,
   );
 
@@ -156,7 +157,7 @@ export function SplitStep() {
         {receipts.map((receipt) => {
           const visibleItems =
             filter === 'unassigned'
-              ? receipt.items.filter((i) => !i.isAssigned())
+              ? receipt.items.filter((i) => !i.isFullyAssigned())
               : receipt.items;
 
           if (visibleItems.length === 0) return null;
@@ -180,13 +181,17 @@ export function SplitStep() {
                     item={item}
                     participants={participants}
                   >
-                    <SplitItemCard.Header onUpdateItem={updateItem} />
+                    <SplitItemCard.Header
+                      onUpdateItem={updateItem}
+                      onChangeAllocationMode={setItemAllocationMode}
+                    />
                     {session.mode === 'self_select' && activeParticipant ? (
                       <SplitItemCard.SelfSelectControl
                         activeParticipant={activeParticipant}
                         onToggle={toggleItemParticipant}
                         onSetWeight={setItemParticipantWeight}
                         onSplitAll={assignItemEquallyToAll}
+                        onChangeAllocationMode={setItemAllocationMode}
                       />
                     ) : (
                       <SplitItemCard.AdminChips
@@ -194,6 +199,7 @@ export function SplitStep() {
                         onSetWeight={setItemParticipantWeight}
                         onSplitAll={assignItemEquallyToAll}
                         onClear={clearItemClaims}
+                        onChangeAllocationMode={setItemAllocationMode}
                       />
                     )}
                   </SplitItemCard.Root>

@@ -124,15 +124,11 @@ export class Receipt {
   }
 
   assignedSubtotal(): Money {
-    return Money.sum(
-      this._items.filter((i) => i.isAssigned()).map((i) => i.totalPrice),
-    );
+    return Money.sum(this._items.map((i) => i.assignedAmount()));
   }
 
   unassignedSubtotal(): Money {
-    return Money.sum(
-      this._items.filter((i) => !i.isAssigned()).map((i) => i.totalPrice),
-    );
+    return Money.sum(this._items.map((i) => i.unassignedAmount()));
   }
 
   /**

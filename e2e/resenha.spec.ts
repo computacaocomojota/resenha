@@ -87,14 +87,50 @@ test.describe('Resenha — Validação passo a passo de edição e fluxo complet
     await expect(page.getByText('Cerveja Artesanal')).toBeVisible();
     await expect(page.getByText('R$ 180,00').first()).toBeVisible();
 
-    // Self-select: João pega Cerveja Artesanal com peso 2x
-    await page.getByRole('button', { name: /Eu peguei \(João\)/i }).nth(1).click();
+    // Self-select: Cerveja Artesanal tem 2 UN (R$ 60,00). Testar o LIMITE de 2 UN!
+    await page.getByRole('button', { name: /Eu consumi \(João\)/i }).nth(1).click();
     await page.getByRole('button', { name: 'Aumentar cota de João' }).click();
-    await expect(page.getByText('2x')).toBeVisible();
+    await expect(page.getByLabel('Quantidade ou peso de João').getByText('2 UN')).toBeVisible();
+    await expect(page.getByText(/2\/2 UN · completo/i)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Aumentar cota de João' })).toBeDisabled();
 
-    // Alternar para Admin e dividir Picanha Premium igualmente
+    // Se outra pessoa tentar pegar no modo por quantidade após atingir o limite, fica bloqueado!
+    await page.getByRole('button', { name: /Maria/i }).first().click();
+    await expect(
+      page.getByRole('button', { name: /Limite de 2 UN atingido/i }),
+    ).toBeDisabled();
+
+    // Reduzir João para 1 UN -> falta 1 UN, depois usar "Quem consumiu (total)" para dividir o total só entre João e Maria
+    await page.getByRole('button', { name: /^João/ }).first().click();
+    await page.getByRole('button', { name: 'Diminuir cota de João' }).click();
+    await expect(page.getByText(/1\/2 UN · falta 1/i)).toBeVisible();
+
+    await page.getByRole('button', { name: /^Maria/ }).first().click();
+    await page.getByRole('button', { name: /Eu consumi \(Maria\)/i }).nth(1).click();
+
+    // Alternar Cerveja Artesanal para "Quem consumiu (total)" e verificar que divide R$ 60 apenas entre João e Maria (R$ 30 cada, Lucas não paga)
+    await page
+      .getByRole('group', { name: 'Modo de divisão de Cerveja Artesanal' })
+      .getByRole('button', { name: 'Quem consumiu (total)' })
+      .click();
+    await expect(page.getByText(/Total dividido \(2 consumidores\)/i)).toBeVisible();
+
+    // Alternar para Admin e dividir Picanha Premium igualmente entre todos (120 / 3 = 40 cada)
     await page.getByRole('button', { name: /Admin separa/i }).click();
     await page.getByRole('button', { name: 'Dividir entre todos' }).first().click();
+
+    // Verificar no Admin que no modo "Por qtd" também respeita o limite
+    await page
+      .getByRole('group', { name: 'Modo de divisão de Cerveja Artesanal' })
+      .getByRole('button', { name: /Por qtd \(até 2 UN\)/i })
+      .click();
+    const adminGroupCerveja = page.getByRole('group', { name: 'Atribuir Cerveja Artesanal' });
+    await expect(adminGroupCerveja.getByRole('button', { name: /Lucas Silva/i })).toBeDisabled();
+    // Voltar para "Quem consumiu (total)" para manter divisão total entre João e Maria
+    await page
+      .getByRole('group', { name: 'Modo de divisão de Cerveja Artesanal' })
+      .getByRole('button', { name: 'Quem consumiu (total)' })
+      .click();
 
     // PASSO 4: Pix -> adicionar 2 chaves, editar uma chave existente, testar regras e QR Code
     await page.getByRole('button', { name: /Ir para o Pix/i }).click();

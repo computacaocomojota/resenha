@@ -149,4 +149,49 @@ describe('ResenhaSession & Multi-Pix SettlementCalculator', () => {
     expect(report.transfers[0].toReceiverName).toBe('Ana');
     expect(report.transfers[0].amount.cents).toBe(1000);
   });
+
+  it('enforces discrete item quantity limits and supports splitting total among consumers', () => {
+    const heineken = new ReceiptItem({
+      id: 'i_heineken',
+      lineNumber: 1,
+      description: 'CERVEJA HEINEKEN',
+      quantity: 4,
+      unit: 'UN',
+      totalPrice: Money.fromReais(20),
+    });
+
+    expect(heineken.allocationMode).toBe('by_quantity');
+    expect(heineken.remainingQuantity()).toBe(4);
+
+    // Joao claims 3, Maria tries to claim 3 -> clamped to remaining 1 (limit = 4!)
+    heineken.setParticipantWeight('joao', 3);
+    heineken.setParticipantWeight('maria', 3);
+    expect(heineken.totalClaimedQuantity()).toBe(4);
+    expect(heineken.getClaimWeight('maria')).toBe(1);
+    expect(heineken.remainingQuantity()).toBe(0);
+    expect(heineken.isFullyAssigned()).toBe(true);
+
+    // Third participant cannot be toggled when limit is reached
+    heineken.toggleParticipantClaim('lucas');
+    expect(heineken.isClaimedBy('lucas')).toBe(false);
+
+    const qtyShares = heineken.computeShares();
+    expect(qtyShares.get('joao')?.cents).toBe(1500);
+    expect(qtyShares.get('maria')?.cents).toBe(500);
+
+    // Now test partial quantity (e.g. Joao 1, Maria 1 -> 2/4 UN), then switch to 'by_consumers'
+    // to divide the entire R$ 20,00 among only who consumed regardless of quantity
+    heineken.setParticipantWeight('joao', 1);
+    heineken.setParticipantWeight('maria', 1);
+    expect(heineken.remainingQuantity()).toBe(2);
+    expect(heineken.unassignedAmount().cents).toBe(1000);
+    expect(heineken.isFullyAssigned()).toBe(false);
+
+    heineken.setAllocationMode('by_consumers');
+    expect(heineken.isFullyAssigned()).toBe(true);
+    expect(heineken.unassignedAmount().cents).toBe(0);
+    const consumerShares = heineken.computeShares();
+    expect(consumerShares.get('joao')?.cents).toBe(1000);
+    expect(consumerShares.get('maria')?.cents).toBe(1000);
+  });
 });
