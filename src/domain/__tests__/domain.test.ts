@@ -1,0 +1,152 @@
+import { describe, expect, it } from 'vitest';
+import { computeCrc16Ccitt, PixBrCodeBuilder } from '../pix/PixBrCodeBuilder';
+import { PixKey } from '../pix/PixKey';
+import { Receipt } from '../receipt/Receipt';
+import { ReceiptItem } from '../receipt/ReceiptItem';
+import { ResenhaSession } from '../session/ResenhaSession';
+import { Money } from '../shared/Money';
+
+describe('Money Value Object', () => {
+  it('allocates evenly without losing cents (Hamilton Largest Remainder)', () => {
+    const ten = Money.fromReais(10);
+    const parts = ten.allocateEvenly(3);
+    expect(parts.map((p) => p.cents)).toEqual([334, 333, 333]);
+    expect(Money.sum(parts).cents).toBe(1000);
+  });
+
+  it('parses Brazilian and dot currency strings', () => {
+    expect(Money.parse('R$ 490,92')?.cents).toBe(49092);
+    expect(Money.parse('1.234,56')?.cents).toBe(123456);
+    expect(Money.parse('73.79')?.cents).toBe(7379);
+  });
+});
+
+describe('PixKey & PixBrCodeBuilder', () => {
+  it('classifies email, phone, and EVP keys properly', () => {
+    const email = PixKey.fromUserInput('joao@resenha.com.br');
+    expect(email.type).toBe('email');
+
+    const phone = PixKey.fromUserInput('(73) 99988-7766');
+    expect(phone.type).toBe('phone');
+    expect(phone.normalized).toBe('+5573999887766');
+
+    const evp = PixKey.fromUserInput('123e4567-e89b-12d3-a456-426614174000');
+    expect(evp.type).toBe('evp');
+  });
+
+  it('builds valid EMV Pix payload with CRC16-CCITT', () => {
+    const payload = new PixBrCodeBuilder()
+      .withPixKey(PixKey.fromUserInput('joao@resenha.com.br'))
+      .withReceiverName('Joao Silva')
+      .withCity('Ilheus')
+      .withAmount(Money.fromReais(55.4))
+      .withTxId('RESENHA1')
+      .build();
+
+    expect(payload.startsWith('000201')).toBe(true);
+    expect(payload).toContain('br.gov.bcb.pix');
+    expect(payload).toContain('540555.40');
+    const bodyWithoutCrc = payload.slice(0, -4);
+    const crc = payload.slice(-4);
+    expect(crc).toBe(computeCrc16Ccitt(bodyWithoutCrc));
+  });
+});
+
+describe('ResenhaSession & Multi-Pix SettlementCalculator', () => {
+  it('splits items, handles extra fee, and settles across multiple Pix receivers', () => {
+    const session = new ResenhaSession({ title: 'Churrasco Ilheus' });
+    const joao = session.addParticipant('Joao');
+    const maria = session.addParticipant('Maria');
+    const lucas = session.addParticipant('Lucas');
+
+    const r1 = new Receipt({
+      id: 'rec_1',
+      title: 'Atakarejo 1',
+      paidByParticipantId: joao.id,
+      items: [
+        new ReceiptItem({
+          id: 'i1',
+          lineNumber: 1,
+          description: 'PICANHA KG',
+          totalPrice: Money.fromReais(120),
+          claims: { [joao.id]: 1, [maria.id]: 1, [lucas.id]: 1 },
+        }),
+      ],
+    });
+
+    const r2 = new Receipt({
+      id: 'rec_2',
+      title: 'Atakarejo 2',
+      paidByParticipantId: maria.id,
+      items: [
+        new ReceiptItem({
+          id: 'i2',
+          lineNumber: 1,
+          description: 'HEINEKEN Z ALC',
+          totalPrice: Money.fromReais(30),
+          claims: { [maria.id]: 1, [lucas.id]: 1 },
+        }),
+      ],
+    });
+
+    session.addReceipt(r1);
+    session.addReceipt(r2);
+
+    // Joao consumed 40, paid 120 -> owed +80
+    // Maria consumed 40 + 15 = 55, paid 30 -> owes 25
+    // Lucas consumed 40 + 15 = 55, paid 0 -> owes 55
+    session.addPixReceiver({
+      name: 'Joao',
+      pixKeyRaw: 'joao@pix.com',
+      linkedParticipantId: joao.id,
+    });
+    session.addPixReceiver({
+      name: 'Maria',
+      pixKeyRaw: 'maria@pix.com',
+      linkedParticipantId: maria.id,
+    });
+
+    const report = session.calculateSettlement();
+    expect(report.grandTotalAllReceipts.cents).toBe(15000);
+    expect(report.totalUnassigned.cents).toBe(0);
+
+    // Both Maria (25) and Lucas (55) should pay Joao (80 total)
+    const totalTransfers = Money.sum(report.transfers.map((t) => t.amount));
+    expect(totalTransfers.cents).toBe(8000);
+    expect(report.transfers.every((t) => t.toReceiverName === 'Joao')).toBe(true);
+  });
+
+  it('supports single Pix receiver when nobody paid receipts explicitly', () => {
+    const session = new ResenhaSession();
+    const a = session.addParticipant('Ana');
+    const b = session.addParticipant('Beto');
+
+    session.addReceipt(
+      new Receipt({
+        id: 'r1',
+        title: 'Mercado',
+        items: [
+          new ReceiptItem({
+            id: 'i1',
+            lineNumber: 1,
+            description: 'Gelo + Carvao',
+            totalPrice: Money.fromReais(20),
+            claims: { [a.id]: 1, [b.id]: 1 },
+          }),
+        ],
+      }),
+    );
+
+    session.addPixReceiver({
+      name: 'Ana',
+      pixKeyRaw: 'ana@email.com',
+      linkedParticipantId: a.id,
+    });
+
+    const report = session.calculateSettlement();
+    expect(report.transfers).toHaveLength(1);
+    expect(report.transfers[0].fromParticipantName).toBe('Beto');
+    expect(report.transfers[0].toReceiverName).toBe('Ana');
+    expect(report.transfers[0].amount.cents).toBe(1000);
+  });
+});

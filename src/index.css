@@ -1,0 +1,76 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --color-paper: #faf7f2;
+  --color-receipt: #fffdf9;
+  --color-stone: #efe9df;
+  --color-ink: #1f1c18;
+  --color-umber: #6b6258;
+  --color-flame: #d94e28;
+  --color-flame-dark: #b43b19;
+  --color-emerald-ink: #166534;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--color-paper);
+    color: var(--color-ink);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  :focus-visible {
+    outline: 2px solid #d94e28;
+    outline-offset: 2px;
+  }
+}
+
+.skip-link {
+  position: absolute;
+  top: -48px;
+  left: 16px;
+  z-index: 100;
+  background: #1f1c18;
+  color: #fffdf9;
+  padding: 10px 16px;
+  border-radius: 0 0 10px 10px;
+  font-weight: 600;
+  font-size: 0.875rem;
+  transition: top 150ms ease;
+}
+
+.skip-link:focus {
+  top: 0;
+}
+
+.receipt-zig-top {
+  background-image: linear-gradient(135deg, #fffdf9 50%, transparent 50%),
+    linear-gradient(225deg, #fffdf9 50%, transparent 50%);
+  background-position: top left;
+  background-size: 12px 8px;
+  background-repeat: repeat-x;
+}
+
+.tabular-money {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
