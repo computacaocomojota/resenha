@@ -1,3 +1,4 @@
+import { deflateSync, inflateSync, strFromU8, strToU8 } from 'fflate';
 import LZString from 'lz-string';
 import type { PixReceiverRule } from '../../domain/pix/PixReceiver';
 import type { ItemAllocationMode } from '../../domain/receipt/ReceiptItem';
@@ -25,40 +26,6 @@ const RULES: PixReceiverRule[] = [
   'fixed_amount',
 ];
 
-type CompactItem = [
-  desc: string,
-  qty: number,
-  unit: number | string,
-  totalCents: number,
-  allocMode: 0 | 1,
-  claims: number[],
-];
-
-type CompactReceipt = [
-  store: string,
-  paidIdx: number,
-  extraCents: number,
-  discountCents: number,
-  items: CompactItem[],
-];
-
-type CompactReceiver = [
-  name: string,
-  key: string,
-  city: string,
-  linkedIdx: number,
-  ruleIdx: number,
-  ruleVal: number,
-];
-
-type CompactPayload = [
-  title: string,
-  modeIdx: 0 | 1,
-  participants: string[],
-  receipts: CompactReceipt[],
-  receivers: CompactReceiver[],
-];
-
 function createLeanSnapshot(session: ResenhaSession): ResenhaSessionSnapshot {
   const snapshot = session.toSnapshot();
   return {
@@ -71,137 +38,244 @@ function createLeanSnapshot(session: ResenhaSession): ResenhaSessionSnapshot {
   };
 }
 
-function toUrlSafeBase64(b64: string): string {
-  return b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
-function fromUrlSafeBase64(safe: string): string {
+function base64UrlToBytes(safe: string): Uint8Array {
   const std = safe.replace(/-/g, '+').replace(/_/g, '/');
   const pad = std.length % 4 === 0 ? '' : '='.repeat(4 - (std.length % 4));
-  return `${std}${pad}`;
+  const binary = atob(`${std}${pad}`);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
 }
 
-function encodeCompactPayload(session: ResenhaSession): string {
+function escField(raw: string): string {
+  return raw.replace(/\\/g, '\\\\').replace(/\|/g, '\\p').replace(/\n/g, '\\n').replace(/\t/g, ' ');
+}
+
+function unescField(raw: string): string {
+  return raw.replace(/\\n/g, '\n').replace(/\\p/g, '|').replace(/\\\\/g, '\\');
+}
+
+function encodeClaimsSpec(
+  claims: Record<string, number>,
+  partIndex: Map<string, number>,
+  totalParticipants: number,
+): string {
+  const entries = Object.entries(claims)
+    .map(([pid, w]) => [partIndex.get(pid), w] as const)
+    .filter((pair): pair is [number, number] => pair[0] !== undefined && pair[1] > 0);
+
+  if (entries.length === 0) return '';
+
+  const allEqualOne = entries.every(([, w]) => w === 1);
+  if (allEqualOne && totalParticipants <= 30) {
+    if (entries.length === totalParticipants) return '*';
+    let mask = 0;
+    for (const [idx] of entries) {
+      mask |= 1 << idx;
+    }
+    return `m${mask.toString(36)}`;
+  }
+
+  return entries.map(([idx, w]) => `${idx}:${w}`).join(',');
+}
+
+function decodeClaimsSpec(
+  spec: string,
+  participants: Array<{ id: string }>,
+): Record<string, number> {
+  const claims: Record<string, number> = {};
+  if (!spec) return claims;
+
+  if (spec === '*') {
+    for (const p of participants) {
+      claims[p.id] = 1;
+    }
+    return claims;
+  }
+
+  if (spec.startsWith('m')) {
+    const mask = Number.parseInt(spec.slice(1), 36);
+    if (Number.isFinite(mask)) {
+      participants.forEach((p, idx) => {
+        if ((mask & (1 << idx)) !== 0) {
+          claims[p.id] = 1;
+        }
+      });
+    }
+    return claims;
+  }
+
+  for (const pair of spec.split(',')) {
+    const [idxStr, wStr] = pair.split(':');
+    const idx = Number.parseInt(idxStr, 10);
+    const w = Number.parseFloat(wStr);
+    const pid = participants[idx]?.id;
+    if (pid && Number.isFinite(w) && w > 0) {
+      claims[pid] = w;
+    }
+  }
+  return claims;
+}
+
+/**
+ * Serializes session into a minimal TSV-like stream with omitted defaults & bitmask claims,
+ * then compresses via RFC1951 Deflate (level 9) + Base64url for maximum URL/code brevity.
+ */
+function encodeCompactDeflate(session: ResenhaSession): string {
   const snap = session.toSnapshot();
   const partIndex = new Map<string, number>();
   snap.participants.forEach((p, idx) => partIndex.set(p.id, idx));
 
-  const compactReceipts: CompactReceipt[] = snap.receipts.map((r) => [
-    r.storeName,
-    r.paidByParticipantId ? (partIndex.get(r.paidByParticipantId) ?? -1) : -1,
-    r.extraFeeCents,
-    r.discountCents,
-    r.items.map((it) => {
-      const unitIdx = UNITS.indexOf(it.unit as (typeof UNITS)[number]);
-      const claims: number[] = [];
-      for (const [pid, w] of Object.entries(it.claims)) {
-        const idx = partIndex.get(pid);
-        if (idx !== undefined && w > 0) {
-          claims.push(idx, w);
-        }
-      }
+  const partList = snap.participants.map((p) => escField(p.name)).join('~');
+  const rxList = snap.pixReceivers
+    .map((rx) => {
+      const linkedIdx = rx.linkedParticipantId ? (partIndex.get(rx.linkedParticipantId) ?? -1) : -1;
+      const ruleIdx = Math.max(0, RULES.indexOf(rx.rule));
+      const ruleVal =
+        rx.rule === 'fixed_amount' ? (rx.fixedAmountCents ?? 0) : (rx.percentage ?? 100);
       return [
-        it.description,
-        it.quantity,
-        unitIdx >= 0 ? unitIdx : it.unit,
-        it.totalPriceCents,
-        it.allocationMode === 'by_quantity' ? 1 : 0,
-        claims,
-      ];
-    }),
-  ]);
+        escField(rx.name),
+        escField(rx.pixKeyRaw),
+        rx.city === 'Brasil' ? '' : escField(rx.city),
+        linkedIdx >= 0 ? linkedIdx.toString(36) : '',
+        ruleIdx === 0 ? '' : String(ruleIdx),
+        ruleIdx === 0 || (ruleIdx === 2 && ruleVal === 100) ? '' : ruleVal.toString(36),
+      ].join('~');
+    })
+    .join(';');
 
-  const compactReceivers: CompactReceiver[] = snap.pixReceivers.map((rx) => {
-    const ruleIdx = Math.max(0, RULES.indexOf(rx.rule));
-    const ruleVal =
-      rx.rule === 'fixed_amount' ? (rx.fixedAmountCents ?? 0) : (rx.percentage ?? 100);
-    return [
-      rx.name,
-      rx.pixKeyRaw,
-      rx.city,
-      rx.linkedParticipantId ? (partIndex.get(rx.linkedParticipantId) ?? -1) : -1,
-      ruleIdx,
-      ruleVal,
-    ];
-  });
-
-  const payload: CompactPayload = [
-    snap.title,
-    snap.mode === 'admin_assign' ? 1 : 0,
-    snap.participants.map((p) => p.name),
-    compactReceipts,
-    compactReceivers,
+  const lines: string[] = [
+    [
+      escField(snap.title),
+      snap.mode === 'admin_assign' ? '1' : '',
+      partList,
+      rxList,
+    ].join('\t'),
   ];
 
-  const b64 = LZString.compressToBase64(JSON.stringify(payload));
-  return toUrlSafeBase64(b64);
+  for (const r of snap.receipts) {
+    const paidIdx = r.paidByParticipantId ? (partIndex.get(r.paidByParticipantId) ?? -1) : -1;
+    lines.push(
+      `>${[
+        escField(r.storeName),
+        paidIdx >= 0 ? paidIdx.toString(36) : '',
+        r.extraFeeCents ? r.extraFeeCents.toString(36) : '',
+        r.discountCents ? r.discountCents.toString(36) : '',
+      ].join('|')}`,
+    );
+
+    for (const it of r.items) {
+      const unitIdx = UNITS.indexOf(it.unit as (typeof UNITS)[number]);
+      const unitToken = unitIdx === 0 ? '' : unitIdx > 0 ? String(unitIdx) : escField(it.unit);
+      lines.push(
+        [
+          escField(it.description),
+          it.quantity === 1 ? '' : String(it.quantity),
+          unitToken,
+          it.totalPriceCents.toString(36),
+          it.allocationMode === 'by_quantity' ? '1' : '',
+          encodeClaimsSpec(it.claims, partIndex, snap.participants.length),
+        ].join('|'),
+      );
+    }
+  }
+
+  const deflated = deflateSync(strToU8(lines.join('\n')), { level: 9 });
+  return bytesToBase64Url(deflated);
 }
 
-function decodeCompactPayload(encoded: string): ResenhaSession | null {
+function decodeCompactDeflate(encoded: string): ResenhaSession | null {
   try {
-    const json = LZString.decompressFromBase64(fromUrlSafeBase64(encoded));
-    if (!json) return null;
-    const data = JSON.parse(json) as CompactPayload;
-    if (!Array.isArray(data) || data.length < 5) return null;
+    const raw = strFromU8(inflateSync(base64UrlToBytes(encoded)));
+    const lines = raw.split('\n');
+    if (lines.length === 0) return null;
 
-    const [title, modeIdx, participantNames, receiptsRaw, receiversRaw] = data;
-    const participants = participantNames.map((name, idx) => ({
+    const [titleRaw, modeFlag, partListRaw, rxListRaw] = lines[0].split('\t');
+    const title = unescField(titleRaw || 'Resenha da Galera');
+    const mode: SplitMode = modeFlag === '1' ? 'admin_assign' : 'self_select';
+
+    const participants = (partListRaw ? partListRaw.split('~') : []).map((name, idx) => ({
       id: `p_${idx}`,
-      name,
+      name: unescField(name),
       colorIndex: idx,
     }));
 
-    const mode: SplitMode = modeIdx === 1 ? 'admin_assign' : 'self_select';
+    const pixReceivers = (rxListRaw ? rxListRaw.split(';') : [])
+      .filter(Boolean)
+      .map((entry, idx) => {
+        const [name, key, city, linkedStr, ruleStr, valStr] = entry.split('~');
+        const linkedIdx = linkedStr ? Number.parseInt(linkedStr, 36) : -1;
+        const ruleIdx = ruleStr ? Number.parseInt(ruleStr, 10) : 0;
+        const rule = RULES[ruleIdx] ?? 'by_paid_receipts';
+        const val = valStr ? Number.parseInt(valStr, 36) : rule === 'fixed_amount' ? 0 : 100;
+        return {
+          id: `pix_${idx}`,
+          name: unescField(name),
+          pixKeyRaw: unescField(key),
+          city: city ? unescField(city) : 'Brasil',
+          linkedParticipantId: linkedIdx >= 0 ? participants[linkedIdx]?.id : undefined,
+          rule,
+          percentage: rule === 'percentage' ? val : 100,
+          fixedAmountCents: rule === 'fixed_amount' ? val : 0,
+        };
+      });
 
-    const receipts = receiptsRaw.map((r, rIdx) => {
-      const [storeName, paidIdx, extraFeeCents, discountCents, itemsRaw] = r;
-      return {
-        id: `rec_${rIdx}`,
-        title: storeName,
-        storeName,
-        declaredTotalCents: 0,
-        extraFeeCents,
-        discountCents,
-        paidByParticipantId: paidIdx >= 0 ? participants[paidIdx]?.id : undefined,
-        items: itemsRaw.map((it, iIdx) => {
-          const [desc, qty, unitRef, totalPriceCents, allocIdx, claimsArr] = it;
-          const claims: Record<string, number> = {};
-          for (let k = 0; k < claimsArr.length; k += 2) {
-            const pid = participants[claimsArr[k]]?.id;
-            if (pid) claims[pid] = claimsArr[k + 1];
-          }
-          const allocationMode: ItemAllocationMode = allocIdx === 1 ? 'by_quantity' : 'by_consumers';
-          const unit = typeof unitRef === 'number' ? (UNITS[unitRef] ?? 'UN') : unitRef;
-          return {
-            id: `rec_${rIdx}_it_${iIdx}`,
-            lineNumber: iIdx + 1,
-            code: '',
-            description: desc,
-            quantity: qty,
-            unit,
-            unitPriceCents: Math.round(totalPriceCents / (qty || 1)),
-            totalPriceCents,
-            allocationMode,
-            claims,
-          };
-        }),
-      };
-    });
+    const receipts: ResenhaSessionSnapshot['receipts'] = [];
+    for (let i = 1; i < lines.length; i += 1) {
+      const line = lines[i];
+      if (!line) continue;
+      if (line.startsWith('>')) {
+        const [storeRaw, paidStr, extraStr, discStr] = line.slice(1).split('|');
+        const paidIdx = paidStr ? Number.parseInt(paidStr, 36) : -1;
+        const storeName = unescField(storeRaw || 'Nota Fiscal');
+        receipts.push({
+          id: `rec_${receipts.length}`,
+          title: storeName,
+          storeName,
+          declaredTotalCents: 0,
+          extraFeeCents: extraStr ? Number.parseInt(extraStr, 36) : 0,
+          discountCents: discStr ? Number.parseInt(discStr, 36) : 0,
+          paidByParticipantId: paidIdx >= 0 ? participants[paidIdx]?.id : undefined,
+          items: [],
+        });
+        continue;
+      }
 
-    const pixReceivers = receiversRaw.map((rx, idx) => {
-      const [name, pixKeyRaw, city, linkedIdx, ruleIdx, ruleVal] = rx;
-      const rule = RULES[ruleIdx] ?? 'by_paid_receipts';
-      return {
-        id: `pix_${idx}`,
-        name,
-        pixKeyRaw,
-        city,
-        linkedParticipantId: linkedIdx >= 0 ? participants[linkedIdx]?.id : undefined,
-        rule,
-        percentage: rule === 'percentage' ? ruleVal : 100,
-        fixedAmountCents: rule === 'fixed_amount' ? ruleVal : 0,
-      };
-    });
+      const currentReceipt = receipts[receipts.length - 1];
+      if (!currentReceipt) continue;
+      const [descRaw, qtyStr, unitToken, cents36, allocFlag, claimsSpec] = line.split('|');
+      const qty = qtyStr ? Number.parseFloat(qtyStr) : 1;
+      const unit = !unitToken
+        ? 'UN'
+        : /^\d$/.test(unitToken)
+          ? (UNITS[Number.parseInt(unitToken, 10)] ?? 'UN')
+          : unescField(unitToken);
+      const totalPriceCents = Number.parseInt(cents36, 36) || 0;
+      const allocationMode: ItemAllocationMode = allocFlag === '1' ? 'by_quantity' : 'by_consumers';
+
+      currentReceipt.items.push({
+        id: `${currentReceipt.id}_it_${currentReceipt.items.length}`,
+        lineNumber: currentReceipt.items.length + 1,
+        code: '',
+        description: unescField(descRaw),
+        quantity: Number.isFinite(qty) && qty > 0 ? qty : 1,
+        unit,
+        unitPriceCents: Math.round(totalPriceCents / (qty || 1)),
+        totalPriceCents,
+        allocationMode,
+        claims: decodeClaimsSpec(claimsSpec ?? '', participants),
+      });
+    }
 
     const snapshot: ResenhaSessionSnapshot = {
       version: 1,
@@ -221,16 +295,96 @@ function decodeCompactPayload(encoded: string): ResenhaSession | null {
   }
 }
 
+function decodeLegacyLzPayload(encoded: string): ResenhaSession | null {
+  try {
+    const std = encoded.replace(/-/g, '+').replace(/_/g, '/');
+    const pad = std.length % 4 === 0 ? '' : '='.repeat(4 - (std.length % 4));
+    const json = LZString.decompressFromBase64(`${std}${pad}`);
+    if (!json) return null;
+    const data = JSON.parse(json) as [
+      string,
+      number,
+      string[],
+      Array<[string, number, number, number, Array<[string, number, number | string, number, number, number[]]>]>,
+      Array<[string, string, string, number, number, number]>,
+    ];
+    if (!Array.isArray(data) || data.length < 5) return null;
+
+    const [title, modeIdx, participantNames, receiptsRaw, receiversRaw] = data;
+    const participants = participantNames.map((name, idx) => ({
+      id: `p_${idx}`,
+      name,
+      colorIndex: idx,
+    }));
+    const receipts = receiptsRaw.map((r, rIdx) => {
+      const [storeName, paidIdx, extraFeeCents, discountCents, itemsRaw] = r;
+      return {
+        id: `rec_${rIdx}`,
+        title: storeName,
+        storeName,
+        declaredTotalCents: 0,
+        extraFeeCents,
+        discountCents,
+        paidByParticipantId: paidIdx >= 0 ? participants[paidIdx]?.id : undefined,
+        items: itemsRaw.map((it, iIdx) => {
+          const [desc, qty, unitRef, totalPriceCents, allocIdx, claimsArr] = it;
+          const claims: Record<string, number> = {};
+          for (let k = 0; k < claimsArr.length; k += 2) {
+            const pid = participants[claimsArr[k]]?.id;
+            if (pid) claims[pid] = claimsArr[k + 1];
+          }
+          return {
+            id: `rec_${rIdx}_it_${iIdx}`,
+            lineNumber: iIdx + 1,
+            code: '',
+            description: desc,
+            quantity: qty,
+            unit: typeof unitRef === 'number' ? (UNITS[unitRef] ?? 'UN') : unitRef,
+            unitPriceCents: Math.round(totalPriceCents / (qty || 1)),
+            totalPriceCents,
+            allocationMode: (allocIdx === 1 ? 'by_quantity' : 'by_consumers') as ItemAllocationMode,
+            claims,
+          };
+        }),
+      };
+    });
+    const pixReceivers = receiversRaw.map((rx, idx) => {
+      const [name, pixKeyRaw, city, linkedIdx, ruleIdx, ruleVal] = rx;
+      const rule = RULES[ruleIdx] ?? 'by_paid_receipts';
+      return {
+        id: `pix_${idx}`,
+        name,
+        pixKeyRaw,
+        city,
+        linkedParticipantId: linkedIdx >= 0 ? participants[linkedIdx]?.id : undefined,
+        rule,
+        percentage: rule === 'percentage' ? ruleVal : 100,
+        fixedAmountCents: rule === 'fixed_amount' ? ruleVal : 0,
+      };
+    });
+
+    return ResenhaSession.fromSnapshot({
+      version: 1,
+      id: `resenha_${title.length}_${participants.length}_${receipts.length}`,
+      title,
+      mode: modeIdx === 1 ? 'admin_assign' : 'self_select',
+      activeParticipantId: participants[0]?.id ?? null,
+      participants,
+      receipts,
+      pixReceivers,
+      updatedAt: new Date().toISOString(),
+    });
+  } catch {
+    return null;
+  }
+}
+
 export function getSessionShortCode(sessionId: string): string {
   const clean = sessionId.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
   const suffix = clean.slice(-4).padStart(4, '0');
   return `RES-${suffix}`;
 }
 
-/**
- * LocalStorage implementation of ISessionRepository.
- * Drops heavy image thumbnails only if quota is exceeded and indexes short codes locally.
- */
 export class LocalStorageSessionRepository implements ISessionRepository {
   load(): ResenhaSession | null {
     try {
@@ -294,13 +448,15 @@ export class LocalStorageSessionRepository implements ISessionRepository {
 }
 
 /**
- * Encodes/decodes compact shareable URLs and self-contained access codes (`RSN2-...`)
- * with backward support for legacy `RSN1-...` and `#s=` / `#resumo=` hashes.
+ * Encodes/decodes ultra-compact shareable URLs (`#r=...`) and access codes (`RSN3-...`)
+ * using Deflate level 9 + bitmask claims + omitted defaults, with backward support
+ * for `RSN2-`, `RSN1-`, and `#resumo=`.
  */
 export class UrlShareCodec {
   static encodeToUrl(session: ResenhaSession, view: 'edit' | 'summary' = 'edit'): string {
-    const compact = encodeCompactPayload(session);
+    const compact = encodeCompactDeflate(session);
     const url = new URL(window.location.href);
+    url.search = '';
     url.hash = view === 'summary' ? `r=${compact}` : `s=${compact}`;
     return url.toString();
   }
@@ -315,9 +471,13 @@ export class UrlShareCodec {
     const rawPayload = hash.slice(prefixLen);
 
     if (isCompactSummary || isEdit) {
-      const compactDecoded = decodeCompactPayload(rawPayload);
-      if (compactDecoded) {
-        return { session: compactDecoded, isSummaryView: isCompactSummary };
+      const deflated = decodeCompactDeflate(rawPayload);
+      if (deflated) {
+        return { session: deflated, isSummaryView: isCompactSummary };
+      }
+      const legacyLz = decodeLegacyLzPayload(rawPayload);
+      if (legacyLz) {
+        return { session: legacyLz, isSummaryView: isCompactSummary };
       }
     }
 
@@ -336,7 +496,7 @@ export class UrlShareCodec {
   }
 
   static encodeAccessCode(session: ResenhaSession): string {
-    return `RSN2-${encodeCompactPayload(session)}`;
+    return `RSN3-${encodeCompactDeflate(session)}`;
   }
 
   static decodeAccessCode(
@@ -353,8 +513,12 @@ export class UrlShareCodec {
     }
 
     const cleanCode = trimmed.replace(/\s+/g, '');
+    if (cleanCode.startsWith('RSN3-')) {
+      return decodeCompactDeflate(cleanCode.slice('RSN3-'.length));
+    }
+
     if (cleanCode.startsWith('RSN2-')) {
-      return decodeCompactPayload(cleanCode.slice('RSN2-'.length));
+      return decodeLegacyLzPayload(cleanCode.slice('RSN2-'.length));
     }
 
     if (cleanCode.startsWith('RSN1-')) {

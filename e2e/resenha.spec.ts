@@ -178,7 +178,7 @@ test.describe('Resenha — Validação passo a passo de edição e fluxo complet
     const accessCode = (
       await page.getByTestId('summary-access-code').textContent()
     )?.trim() ?? '';
-    expect(accessCode.startsWith('RSN2-')).toBe(true);
+    expect(accessCode.startsWith('RSN3-')).toBe(true);
 
     // Simular outro amigo (Lucas Silva) abrindo o app zerado e acessando a sessão pelo código
     await page.getByRole('button', { name: 'Iniciar nova resenha' }).click();

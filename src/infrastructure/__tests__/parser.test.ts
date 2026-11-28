@@ -746,9 +746,9 @@ describe('UrlShareCodec', () => {
       originalReport.transfers.map((t) => t.amount.cents),
     );
 
-    // Verify compact RSN2 access code & #r= summary URL view
+    // Verify ultra-compact RSN3 access code & #r= summary URL view
     const accessCode = UrlShareCodec.encodeAccessCode(session);
-    expect(accessCode.startsWith('RSN2-')).toBe(true);
+    expect(accessCode.startsWith('RSN3-')).toBe(true);
     const legacyLength = `RSN1-${LZString.compressToEncodedURIComponent(JSON.stringify(session.toSnapshot()))}`.length;
     expect(accessCode.length).toBeLessThan(legacyLength);
 
@@ -757,8 +757,10 @@ describe('UrlShareCodec', () => {
     expect(fromCode?.receipts[0].items).toHaveLength(2);
 
     const summaryUrl = UrlShareCodec.encodeToUrl(session, 'summary');
+    const summaryParsed = new URL(summaryUrl);
+    expect(summaryParsed.search).toBe('');
     expect(summaryUrl).toContain('#r=');
-    const summaryDecoded = UrlShareCodec.decodeFromHash(new URL(summaryUrl).hash);
+    const summaryDecoded = UrlShareCodec.decodeFromHash(summaryParsed.hash);
     expect(summaryDecoded?.isSummaryView).toBe(true);
     expect(summaryDecoded?.session.title).toBe('Churrasco da Praia');
   });
