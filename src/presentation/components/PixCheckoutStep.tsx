@@ -10,129 +10,17 @@ import {
   Link2,
   Pencil,
   Plus,
-  QrCode,
   Share2,
   Trash2,
   X,
 } from 'lucide-react';
-import QRCode from 'qrcode';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { PixKey } from '../../domain/pix/PixKey';
 import type { PixReceiver, PixReceiverRule } from '../../domain/pix/PixReceiver';
 import type { Participant } from '../../domain/session/Participant';
-import type { PixTransferInstruction } from '../../domain/session/SettlementCalculator';
 import { Money } from '../../domain/shared/Money';
 import { UrlShareCodec } from '../../infrastructure/persistence/SessionRepository';
 import { useResenha } from '../context/ResenhaContext';
-
-function PixQrCanvas({ payload }: { payload: string }) {
-  const [dataUrl, setDataUrl] = useState<string>('');
-
-  useEffect(() => {
-    let active = true;
-    void QRCode.toDataURL(payload, {
-      width: 220,
-      margin: 2,
-      color: { dark: '#1F1C18', light: '#FFFDF9' },
-    }).then((url) => {
-      if (active) setDataUrl(url);
-    });
-    return () => {
-      active = false;
-    };
-  }, [payload]);
-
-  if (!dataUrl) return null;
-  return (
-    <img
-      src={dataUrl}
-      alt="QR Code Pix para pagamento"
-      className="mx-auto h-44 w-44 rounded-xl border border-[#EFE9DF] bg-[#FFFDF9] p-1"
-    />
-  );
-}
-
-function TransferCard({ transfer }: { transfer: PixTransferInstruction }) {
-  const {
-    actions: { announce },
-  } = useResenha();
-  const [copied, setCopied] = useState(false);
-  const [showQr, setShowQr] = useState(false);
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(transfer.brCodePayload);
-      setCopied(true);
-      announce(`Pix Copia e Cola de ${transfer.fromParticipantName} copiado.`);
-      setTimeout(() => setCopied(false), 2200);
-    } catch {
-      // Fallback ignored
-    }
-  };
-
-  return (
-    <article className="rounded-2xl border border-[#1F1C18]/12 bg-[#FFFDF9] p-4">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-xs font-semibold text-[#6B6258]">
-            <span className="text-[#1F1C18]">{transfer.fromParticipantName}</span> paga para{' '}
-            <span className="text-[#166534]">{transfer.toReceiverName}</span>
-          </p>
-          <p className="mt-0.5 text-[11px] text-[#6B6258]">
-            {transfer.pixKeyTypeLabel}: {transfer.pixKeyFormatted}
-          </p>
-        </div>
-
-        <p className="font-display text-xl font-extrabold text-[#1F1C18] tabular-money">
-          {transfer.amount.formatBrl()}
-        </p>
-      </div>
-
-      <div className="mt-3 flex flex-wrap gap-2">
-        <button
-          type="button"
-          onClick={() => void handleCopy()}
-          className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl px-4 text-xs font-bold transition-colors ${
-            copied
-              ? 'bg-[#166534] text-[#FFFDF9]'
-              : 'bg-[#1F1C18] text-[#FFFDF9] hover:bg-[#35302A]'
-          }`}
-        >
-          {copied ? (
-            <>
-              <Check className="h-4 w-4" aria-hidden="true" />
-              <span>Pix Copia e Cola copiado!</span>
-            </>
-          ) : (
-            <>
-              <Copy className="h-4 w-4" aria-hidden="true" />
-              <span>Copiar Pix ({transfer.amount.formatBrl()})</span>
-            </>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setShowQr((v) => !v)}
-          aria-expanded={showQr}
-          className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-[#EFE9DF] bg-[#FAF7F2] px-3.5 text-xs font-semibold text-[#1F1C18] hover:bg-[#EFE9DF]"
-        >
-          <QrCode className="h-4 w-4" aria-hidden="true" />
-          <span>{showQr ? 'Ocultar QR' : 'QR Code'}</span>
-        </button>
-      </div>
-
-      {showQr && (
-        <div className="mt-3 border-t border-[#EFE9DF] pt-3 text-center">
-          <PixQrCanvas payload={transfer.brCodePayload} />
-          <p className="mt-2 text-[11px] text-[#6B6258]">
-            Abra o app do seu banco e escaneie ou use o Pix Copia e Cola.
-          </p>
-        </div>
-      )}
-    </article>
-  );
-}
 
 function PixReceiverRow({
   rx,
@@ -558,20 +446,6 @@ export function PixCheckoutStep() {
           </ul>
         )}
       </form>
-
-      {/* Instruções de transferência Pix */}
-      {settlement.transfers.length > 0 && (
-        <div className="space-y-3">
-          <h3 className="font-display text-lg font-extrabold text-[#1F1C18]">
-            Transferências Pix geradas
-          </h3>
-          <div className="space-y-3">
-            {settlement.transfers.map((t) => (
-              <TransferCard key={t.id} transfer={t} />
-            ))}
-          </div>
-        </div>
-      )}
 
       {/* Extrato detalhado por pessoa */}
       <div className="space-y-2.5">

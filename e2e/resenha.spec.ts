@@ -165,9 +165,8 @@ test.describe('Resenha — Validação passo a passo de edição e fluxo complet
       .getByLabel('Regra de recebimento de Maria Oliveira')
       .selectOption('by_paid_receipts');
 
-    // Abrir QR Code Pix e expandir extrato
-    await page.getByRole('button', { name: 'QR Code' }).first().click();
-    await expect(page.getByAltText('QR Code Pix para pagamento')).toBeVisible();
+    // Garantir que a seção "Transferências Pix geradas" foi removida e expandir extrato
+    await expect(page.getByText('Transferências Pix geradas')).toHaveCount(0);
 
     await page.getByRole('button', { name: /Lucas Silva 1 itens/i }).click();
     await expect(page.getByText('Picanha Premium')).toBeVisible();
@@ -192,11 +191,13 @@ test.describe('Resenha — Validação passo a passo de edição e fluxo complet
     await expect(page.getByRole('heading', { name: /Quem é você nesta resenha\?/i })).toBeVisible();
     await page.getByRole('button', { name: /Lucas Silva/i }).click();
 
-    // Deve ver o resumo do que ele consumiu (Picanha Premium = R$ 40,00) e apenas a chave Pix do João (quem comprou a nota)
+    // Deve ver o resumo do que ele consumiu (Picanha Premium = R$ 40,00) e apenas a chave Pix do João (quem comprou a nota) + QR Code
     await expect(page.getByRole('heading', { name: 'Resumo de Lucas Silva' })).toBeVisible();
     await expect(page.getByText('Picanha Premium').first()).toBeVisible();
     await expect(page.getByText(/joao@resenha\.com\.br/)).toBeVisible();
     await expect(page.getByText(/maria@pix\.com/)).toHaveCount(0);
+    await page.getByRole('button', { name: 'QR Code' }).first().click();
+    await expect(page.getByAltText('QR Code Pix')).toBeVisible();
 
     // Deve conseguir ver o resumo dos outros participantes e a auditoria completa também
     await page.getByRole('tab', { name: 'Ver resumo dos outros' }).click();
