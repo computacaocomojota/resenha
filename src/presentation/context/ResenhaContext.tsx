@@ -24,6 +24,7 @@ import {
   LocalStorageSessionRepository,
   UrlShareCodec,
   type ISessionRepository,
+  type ShortLinkResult,
 } from '../../infrastructure/persistence/SessionRepository';
 
 export type WizardStep = 'participants' | 'receipts' | 'split' | 'pix' | 'summary';
@@ -117,8 +118,9 @@ export interface ResenhaContextValue {
     ) => void;
     removePixReceiver: (receiverId: string) => void;
     generateShareUrl: (view?: 'edit' | 'summary') => string;
+    createShortShareLink: (view?: 'edit' | 'summary') => Promise<ShortLinkResult>;
     generateAccessCode: () => string;
-    openByAccessCode: (rawCode: string) => boolean;
+    openByAccessCode: (rawCode: string) => Promise<boolean>;
     resetSession: () => void;
     announce: (text: string) => void;
   };
@@ -190,6 +192,37 @@ export function ResenhaProvider({
   useEffect(() => {
     repoRef.current.save(session);
   }, [session, revision]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let active = true;
+
+    const loadFromHash = async () => {
+      const hash = window.location.hash;
+      if (!hash) return;
+      const resolved = await UrlShareCodec.resolveHashAsync(hash);
+      if (!active || !resolved) return;
+      sessionRef.current = resolved.session;
+      repoRef.current.save(resolved.session);
+      setSession(resolved.session);
+      setSummaryViewerId(null);
+      setStep(resolved.isSummaryView ? 'summary' : 'split');
+      setRevision((r) => r + 1);
+    };
+
+    if (window.location.hash.startsWith('#k=')) {
+      void loadFromHash();
+    }
+
+    const onHashChange = () => {
+      void loadFromHash();
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => {
+      active = false;
+      window.removeEventListener('hashchange', onHashChange);
+    };
+  }, []);
 
   const settlement = useMemo(
     () => session.calculateSettlement(),
@@ -412,11 +445,13 @@ export function ResenhaProvider({
         }),
       removePixReceiver: (receiverId) => commit((s) => s.removePixReceiver(receiverId)),
       generateShareUrl: (view = 'summary') => UrlShareCodec.encodeToUrl(sessionRef.current, view),
+      createShortShareLink: (view = 'summary') =>
+        UrlShareCodec.createShortShareLink(sessionRef.current, view),
       generateAccessCode: () => UrlShareCodec.encodeAccessCode(sessionRef.current),
-      openByAccessCode: (rawCode) => {
+      openByAccessCode: async (rawCode) => {
         const localRepo =
           repoRef.current instanceof LocalStorageSessionRepository ? repoRef.current : undefined;
-        const decoded = UrlShareCodec.decodeAccessCode(rawCode, localRepo);
+        const decoded = await UrlShareCodec.resolveAccessCodeAsync(rawCode, localRepo);
         if (!decoded) return false;
         sessionRef.current = decoded;
         repoRef.current.save(decoded);

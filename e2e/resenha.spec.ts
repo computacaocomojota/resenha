@@ -305,4 +305,64 @@ test.describe('Resenha — Validação passo a passo de edição e fluxo complet
     await expect(page.getByText(/joao@resenha\.com\.br/)).toBeVisible();
     await expect(page.getByText(/\(73\) 99988-7766/)).toBeVisible();
   });
+
+  test('encurta o link para #k= quando /api/s está ativo e abre resumo direto pelo link curto', async ({
+    page,
+  }) => {
+    const kvStore = new Map<string, string>();
+    await page.route('**/api/s**', async (route) => {
+      const req = route.request();
+      if (req.method() === 'POST') {
+        const body = req.postDataJSON() as { payload: string; view: string };
+        kvStore.set('z9x8c7', JSON.stringify(body));
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ ok: true, id: 'z9x8c7' }),
+        });
+        return;
+      }
+      const id = new URL(req.url()).searchParams.get('id') ?? '';
+      const raw = kvStore.get(id);
+      if (!raw) {
+        await route.fulfill({ status: 404, body: JSON.stringify({ ok: false }) });
+        return;
+      }
+      const parsed = JSON.parse(raw) as { payload: string; view: string };
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ ok: true, ...parsed }),
+      });
+    });
+
+    await page.getByLabel('Adicionar participante').fill('João, Lucas');
+    await page.getByRole('button', { name: 'Adicionar' }).click();
+    await page.getByRole('button', { name: /Subir notas fiscais/i }).click();
+    await page.getByRole('button', { name: 'Nota manual' }).click();
+    await page.getByLabel('Descrição do novo item').fill('Picanha');
+    await page.getByLabel('Valor em reais do novo item').fill('100,00');
+    await page.getByRole('button', { name: 'Item', exact: true }).click();
+    await page.getByLabel('Quem pagou no caixa?').selectOption({ label: 'João' });
+
+    await page.getByRole('button', { name: /Dividir 1 itens/i }).click();
+    await page.getByRole('button', { name: /Dividir restantes igual/i }).click();
+
+    await page.getByRole('button', { name: /Ir para o Pix/i }).click();
+    await page.getByLabel('Vincular a um participante (opcional)').selectOption({ label: 'João' });
+    await page.locator('#pix-key-input').fill('joao@resenha.com.br');
+    await page.getByRole('button', { name: /Adicionar chave Pix/i }).click();
+
+    // Verifica que o link curto #k=z9x8c7 foi gerado na parte de Pix!
+    await expect(page.getByText(/#k=z9x8c7/)).toBeVisible();
+    await expect(page.getByText('RES-z9x8c7')).toBeVisible();
+
+    // Abre diretamente pelo link curto #k=z9x8c7 em uma sessão limpa
+    await page.evaluate(() => localStorage.clear());
+    await page.goto('/#k=z9x8c7');
+    await expect(page.getByRole('heading', { name: /Quem é você nesta resenha\?/i })).toBeVisible();
+    await page.getByRole('button', { name: /Lucas/i }).click();
+    await expect(page.getByRole('heading', { name: 'Resumo de Lucas' })).toBeVisible();
+    await expect(page.getByText(/joao@resenha\.com\.br/)).toBeVisible();
+  });
 });

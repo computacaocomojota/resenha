@@ -14,12 +14,15 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { PixKey } from '../../domain/pix/PixKey';
 import type { PixReceiver, PixReceiverRule } from '../../domain/pix/PixReceiver';
 import type { Participant } from '../../domain/session/Participant';
 import { Money } from '../../domain/shared/Money';
-import { UrlShareCodec } from '../../infrastructure/persistence/SessionRepository';
+import {
+  UrlShareCodec,
+  type ShortLinkResult,
+} from '../../infrastructure/persistence/SessionRepository';
 import { useResenha } from '../context/ResenhaContext';
 
 function PixReceiverRow({
@@ -224,11 +227,12 @@ function PixReceiverRow({
 
 export function PixCheckoutStep() {
   const {
-    state: { session, settlement },
+    state: { session, settlement, revision },
     actions: {
       addPixReceiver,
       updatePixReceiver,
       removePixReceiver,
+      createShortShareLink,
       generateShareUrl,
       generateAccessCode,
       setStep,
@@ -247,6 +251,17 @@ export function PixCheckoutStep() {
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [shortLinkCache, setShortLinkCache] = useState<ShortLinkResult | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void createShortShareLink('summary').then((res) => {
+      if (active) setShortLinkCache(res);
+    });
+    return () => {
+      active = false;
+    };
+  }, [createShortShareLink, revision]);
 
   const detectedKeyType = pixKeyRaw.trim() ? PixKey.fromUserInput(pixKeyRaw).typeLabel : null;
 
@@ -271,11 +286,8 @@ export function PixCheckoutStep() {
   };
 
   const handleCopySummary = async () => {
-    const text = UrlShareCodec.formatWhatsAppSummary(
-      session,
-      settlement,
-      generateAccessCode(),
-    );
+    const code = shortLinkCache?.accessCode ?? generateAccessCode();
+    const text = UrlShareCodec.formatWhatsAppSummary(session, settlement, code);
     await navigator.clipboard.writeText(text);
     setCopiedSummary(true);
     announce('Resumo formatado para WhatsApp copiado.');
@@ -283,7 +295,7 @@ export function PixCheckoutStep() {
   };
 
   const handleCopyShareLink = async () => {
-    const url = generateShareUrl('summary');
+    const url = shortLinkCache?.url ?? generateShareUrl('summary');
     await navigator.clipboard.writeText(url);
     setCopiedLink(true);
     announce('Link compartilhável copiado.');
@@ -291,7 +303,7 @@ export function PixCheckoutStep() {
   };
 
   const handleCopyAccessCode = async () => {
-    const code = generateAccessCode();
+    const code = shortLinkCache?.accessCode ?? generateAccessCode();
     await navigator.clipboard.writeText(code);
     setCopiedCode(true);
     announce('Código de acesso do resumo copiado.');
@@ -516,8 +528,14 @@ export function PixCheckoutStep() {
               <span>Código de transparência do resumo</span>
             </h3>
             <p className="mt-0.5 text-xs text-[#6B6258]">
-              Código local: <strong className="font-mono text-[#1F1C18]">{shortCode}</strong> ·
-              Compartilhe o código ou o link para qualquer amigo conferir cada item.
+              Código:{' '}
+              <strong className="font-mono text-[#1F1C18]">
+                {shortLinkCache?.isShortened ? shortLinkCache.accessCode : shortCode}
+              </strong>{' '}
+              · Link:{' '}
+              <span className="font-mono text-[11px] text-[#166534]">
+                {(shortLinkCache?.url ?? generateShareUrl('summary')).length} caracteres
+              </span>
             </p>
           </div>
           <button
@@ -529,6 +547,12 @@ export function PixCheckoutStep() {
             <span>Abrir resumo transparente</span>
           </button>
         </div>
+
+        {shortLinkCache?.isShortened && (
+          <p className="truncate rounded-xl bg-[#FAF7F2] px-3 py-2 font-mono text-xs text-[#166534]">
+            {shortLinkCache.url}
+          </p>
+        )}
 
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
           <button

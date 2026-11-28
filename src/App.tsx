@@ -24,15 +24,15 @@ function ResenhaShell() {
   const [codeInput, setCodeInput] = useState('');
   const [codeError, setCodeError] = useState('');
 
-  const handleOpenCode = (e: FormEvent) => {
+  const handleOpenCode = async (e: FormEvent) => {
     e.preventDefault();
-    const ok = openByAccessCode(codeInput);
+    const ok = await openByAccessCode(codeInput);
     if (ok) {
       setCodeError('');
       setCodeInput('');
       setCodeDrawerOpen(false);
     } else {
-      setCodeError('Código inválido ou não encontrado. Cole o código (RSN3-... / RES-...) ou o link.');
+      setCodeError('Código inválido ou não encontrado. Cole o código (RES-... / RSN3-...) ou o link.');
     }
   };
 
@@ -91,7 +91,7 @@ function ResenhaShell() {
         {/* Painel inline para acessar resumo por código */}
         {codeDrawerOpen && (
           <form
-            onSubmit={handleOpenCode}
+            onSubmit={(e) => void handleOpenCode(e)}
             className="mx-auto max-w-2xl border-t border-[#1F1C18]/10 bg-[#FFFDF9] px-4 py-3"
           >
             <div className="flex items-center justify-between gap-2">

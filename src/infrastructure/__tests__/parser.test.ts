@@ -765,6 +765,62 @@ describe('UrlShareCodec', () => {
     expect(summaryDecoded?.session.title).toBe('Churrasco da Praia');
   });
 
+  it('creates and resolves ultra-short #k= links and RES- codes when /api/s KV endpoint is available', async () => {
+    const session = new ResenhaSession({ title: 'Churrasco KV' });
+    const joao = session.addParticipant('Joao');
+    session.addReceipt(
+      new Receipt({
+        id: 'r1',
+        title: 'Atakarejo',
+        paidByParticipantId: joao.id,
+        items: [
+          new ReceiptItem({
+            id: 'i1',
+            lineNumber: 1,
+            description: 'Cerveja Lata Stella Artois 350ml',
+            totalPrice: Money.fromReais(71.84),
+            claims: { [joao.id]: 1 },
+          }),
+        ],
+      }),
+    );
+
+    const store = new Map<string, string>();
+    vi.stubGlobal('window', {
+      location: { href: 'https://resenha-9nc.pages.dev/?foo=1' },
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init?: RequestInit) => {
+        if (input === '/api/s' && init?.method === 'POST') {
+          const parsed = JSON.parse(String(init.body)) as { payload: string; view: string };
+          store.set('a7K9mP', JSON.stringify(parsed));
+          return new Response(JSON.stringify({ ok: true, id: 'a7K9mP' }), { status: 200 });
+        }
+        if (input.startsWith('/api/s?id=')) {
+          const id = new URL(`https://x.test${input}`).searchParams.get('id') ?? '';
+          const val = store.get(id);
+          if (!val) return new Response('Not found', { status: 404 });
+          const parsed = JSON.parse(val) as { payload: string; view: string };
+          return new Response(JSON.stringify({ ok: true, ...parsed }), { status: 200 });
+        }
+        return new Response('Error', { status: 500 });
+      }),
+    );
+
+    const short = await UrlShareCodec.createShortShareLink(session, 'summary');
+    expect(short.isShortened).toBe(true);
+    expect(short.url).toBe('https://resenha-9nc.pages.dev/#k=a7K9mP');
+    expect(short.accessCode).toBe('RES-a7K9mP');
+
+    const resolvedFromHash = await UrlShareCodec.resolveHashAsync('#k=a7K9mP');
+    expect(resolvedFromHash?.isSummaryView).toBe(true);
+    expect(resolvedFromHash?.session.title).toBe('Churrasco KV');
+
+    const resolvedFromCode = await UrlShareCodec.resolveAccessCodeAsync('RES-a7K9mP');
+    expect(resolvedFromCode?.title).toBe('Churrasco KV');
+  });
+
   it('returns null for missing, malformed, non-JSON, or unsupported-version hashes', () => {
     expect(UrlShareCodec.decodeFromHash('')).toBeNull();
     expect(UrlShareCodec.decodeFromHash('#other=123')).toBeNull();

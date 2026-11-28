@@ -26,6 +26,63 @@ const RULES: PixReceiverRule[] = [
   'fixed_amount',
 ];
 
+// Shared Brazilian supermarket dictionary (\x01..\x1e) applied before Deflate
+const RECEIPT_DICT = [
+  'Cerveja Lata ',
+  'Carne Bovina ',
+  'Atakarejo',
+  'Stella Artois 350ml',
+  'Heineken Z Alcoólico 350ml',
+  'Pãozinho 300g Bag Trad',
+  'Beb M ',
+  'Refri Pet ',
+  'Coquetel ',
+  'Energético ',
+  'Ilhéus',
+  'gmail.com',
+  '350ml',
+  '275ml',
+  '900ml',
+  'Maratá 1L ',
+  '2L',
+  ' kg',
+  'Picanha',
+  'Contra Filé',
+  'Alcatra',
+  'Carvão',
+  'Linguiça ',
+  'Amendoim ',
+  'Smirnoff Ice LN ',
+  'Schweppes ',
+  'Guaraná',
+] as const;
+
+// 27 single-byte UTF-8 control tokens avoiding 0, 1 (\x01), 9 (\t), 10 (\n), 13 (\r)
+const DICT_TOKENS = [
+  2, 3, 4, 5, 6, 7, 8, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+].map((c) => String.fromCharCode(c));
+
+const DICT_PREFIX = '\x01D3\n';
+
+function applyReceiptDictionary(text: string): string {
+  let out = text;
+  RECEIPT_DICT.forEach((phrase, idx) => {
+    out = out.split(phrase).join(DICT_TOKENS[idx]);
+  });
+  return `${DICT_PREFIX}${out}`;
+}
+
+function restoreReceiptDictionary(text: string): string {
+  if (!text.startsWith(DICT_PREFIX)) {
+    return text;
+  }
+  let out = text.slice(DICT_PREFIX.length);
+  RECEIPT_DICT.forEach((phrase, idx) => {
+    out = out.split(DICT_TOKENS[idx]).join(phrase);
+  });
+  return out;
+}
+
 function createLeanSnapshot(session: ResenhaSession): ResenhaSessionSnapshot {
   const snapshot = session.toSnapshot();
   return {
@@ -128,8 +185,8 @@ function decodeClaimsSpec(
 }
 
 /**
- * Serializes session into a minimal TSV-like stream with omitted defaults & bitmask claims,
- * then compresses via RFC1951 Deflate (level 9) + Base64url for maximum URL/code brevity.
+ * Serializes session into a minimal TSV-like stream with omitted defaults, bitmask claims,
+ * and shared Portuguese receipt dictionary, then compresses via RFC1951 Deflate (level 9) + Base64url.
  */
 function encodeCompactDeflate(session: ResenhaSession): string {
   const snap = session.toSnapshot();
@@ -190,13 +247,15 @@ function encodeCompactDeflate(session: ResenhaSession): string {
     }
   }
 
-  const deflated = deflateSync(strToU8(lines.join('\n')), { level: 9 });
+  const dictEncoded = applyReceiptDictionary(lines.join('\n'));
+  const deflated = deflateSync(strToU8(dictEncoded), { level: 9 });
   return bytesToBase64Url(deflated);
 }
 
 function decodeCompactDeflate(encoded: string): ResenhaSession | null {
   try {
-    const raw = strFromU8(inflateSync(base64UrlToBytes(encoded)));
+    const inflated = strFromU8(inflateSync(base64UrlToBytes(encoded)));
+    const raw = restoreReceiptDictionary(inflated);
     const lines = raw.split('\n');
     if (lines.length === 0) return null;
 
@@ -447,10 +506,15 @@ export class LocalStorageSessionRepository implements ISessionRepository {
   }
 }
 
+export interface ShortLinkResult {
+  url: string;
+  accessCode: string;
+  isShortened: boolean;
+}
+
 /**
- * Encodes/decodes ultra-compact shareable URLs (`#r=...`) and access codes (`RSN3-...`)
- * using Deflate level 9 + bitmask claims + omitted defaults, with backward support
- * for `RSN2-`, `RSN1-`, and `#resumo=`.
+ * Encodes/decodes compact shareable URLs (`#k=aB3x9Z` when Cloudflare KV is bound,
+ * or `#r=...` dictionary-compressed Deflate fallback) and access codes (`RSN3-...`).
  */
 export class UrlShareCodec {
   static encodeToUrl(session: ResenhaSession, view: 'edit' | 'summary' = 'edit'): string {
@@ -459,6 +523,48 @@ export class UrlShareCodec {
     url.search = '';
     url.hash = view === 'summary' ? `r=${compact}` : `s=${compact}`;
     return url.toString();
+  }
+
+  static async createShortShareLink(
+    session: ResenhaSession,
+    view: 'edit' | 'summary' = 'summary',
+  ): Promise<ShortLinkResult> {
+    const payload = encodeCompactDeflate(session);
+    const baseUrl = new URL(window.location.href);
+    baseUrl.search = '';
+
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 2500);
+      const res = await fetch('/api/s', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ payload, view }),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+
+      if (res.ok) {
+        const data = (await res.json()) as { ok?: boolean; id?: string };
+        if (data.ok && data.id) {
+          baseUrl.hash = `k=${data.id}`;
+          return {
+            url: baseUrl.toString(),
+            accessCode: `RES-${data.id}`,
+            isShortened: true,
+          };
+        }
+      }
+    } catch {
+      // Graceful fallback to self-contained URL when offline or KV is unbound
+    }
+
+    baseUrl.hash = view === 'summary' ? `r=${payload}` : `s=${payload}`;
+    return {
+      url: baseUrl.toString(),
+      accessCode: `RSN3-${payload}`,
+      isShortened: false,
+    };
   }
 
   static decodeFromHash(hash: string): { session: ResenhaSession; isSummaryView: boolean } | null {
@@ -493,6 +599,28 @@ export class UrlShareCodec {
     } catch {
       return null;
     }
+  }
+
+  static async resolveHashAsync(
+    hash: string,
+  ): Promise<{ session: ResenhaSession; isSummaryView: boolean } | null> {
+    if (hash.startsWith('#k=')) {
+      const id = hash.slice(3).trim();
+      if (!/^[a-zA-Z0-9]{4,12}$/.test(id)) return null;
+      try {
+        const res = await fetch(`/api/s?id=${encodeURIComponent(id)}`);
+        if (!res.ok) return null;
+        const data = (await res.json()) as { ok?: boolean; payload?: string; view?: string };
+        if (!data.ok || !data.payload) return null;
+        const session = decodeCompactDeflate(data.payload);
+        if (!session) return null;
+        return { session, isSummaryView: data.view !== 'edit' };
+      } catch {
+        return null;
+      }
+    }
+
+    return UrlShareCodec.decodeFromHash(hash);
   }
 
   static encodeAccessCode(session: ResenhaSession): string {
@@ -539,6 +667,29 @@ export class UrlShareCodec {
     }
 
     return null;
+  }
+
+  static async resolveAccessCodeAsync(
+    rawInput: string,
+    localRepo?: LocalStorageSessionRepository,
+  ): Promise<ResenhaSession | null> {
+    const trimmed = rawInput.trim();
+    if (!trimmed) return null;
+
+    const keyHash = trimmed.match(/#k=([a-zA-Z0-9]{4,12})/);
+    if (keyHash) {
+      const resolved = await UrlShareCodec.resolveHashAsync(`#k=${keyHash[1]}`);
+      if (resolved) return resolved.session;
+    }
+
+    // Try remote KV short code RES-<id> (6+ lowercase/mixed ID) before falling back to local history
+    const remoteMatch = trimmed.match(/^RES-([a-zA-Z0-9]{5,12})$/i);
+    if (remoteMatch) {
+      const resolved = await UrlShareCodec.resolveHashAsync(`#k=${remoteMatch[1]}`);
+      if (resolved) return resolved.session;
+    }
+
+    return UrlShareCodec.decodeAccessCode(trimmed, localRepo);
   }
 
   static formatWhatsAppSummary(

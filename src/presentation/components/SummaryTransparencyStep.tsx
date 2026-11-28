@@ -15,7 +15,7 @@ import {
 import QRCode from 'qrcode';
 import { useEffect, useState } from 'react';
 import type { DirectReceiptPayment } from '../../domain/session/SettlementCalculator';
-import { UrlShareCodec } from '../../infrastructure/persistence/SessionRepository';
+import { UrlShareCodec, type ShortLinkResult } from '../../infrastructure/persistence/SessionRepository';
 import { useResenha } from '../context/ResenhaContext';
 
 function PixQrPreview({ payload }: { payload: string }) {
@@ -135,15 +135,28 @@ function DirectPaymentCard({ payment }: { payment: DirectReceiptPayment }) {
 
 function AllParticipantsAndAuditView() {
   const {
-    state: { session, settlement },
-    actions: { setSummaryViewerId, generateAccessCode, generateShareUrl, announce },
+    state: { session, settlement, revision },
+    actions: { setSummaryViewerId, createShortShareLink, generateAccessCode, generateShareUrl, announce },
     meta: { participants, receipts, shortCode },
   } = useResenha();
 
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
-  const accessCode = generateAccessCode();
+  const [shortLinkCache, setShortLinkCache] = useState<ShortLinkResult | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void createShortShareLink('summary').then((res) => {
+      if (active) setShortLinkCache(res);
+    });
+    return () => {
+      active = false;
+    };
+  }, [createShortShareLink, revision]);
+
+  const accessCode = shortLinkCache?.accessCode ?? generateAccessCode();
+  const shareUrl = shortLinkCache?.url ?? generateShareUrl('summary');
 
   return (
     <div className="space-y-6">
@@ -331,7 +344,7 @@ function AllParticipantsAndAuditView() {
           <button
             type="button"
             onClick={() => {
-              void navigator.clipboard.writeText(generateShareUrl('summary'));
+              void navigator.clipboard.writeText(shareUrl);
               setCopiedLink(true);
               announce('Link do resumo copiado.');
               setTimeout(() => setCopiedLink(false), 2000);
