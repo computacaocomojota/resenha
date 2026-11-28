@@ -175,10 +175,10 @@ export class ImagePreprocessorPipeline {
       const r = px[i];
       const g = px[i + 1];
       const b = px[i + 2];
-      // Suppress strongly colored background borders without eroding thin thermal ink
+      // Suppress colored tablecloth/background without erasing dark colored ink (e.g. #166534 green totals)
       const maxC = Math.max(r, g, b);
       const minC = Math.min(r, g, b);
-      if (maxC - minC > 42) {
+      if (maxC - minC > 42 && minC > 65) {
         px[i] = 250;
         px[i + 1] = 250;
         px[i + 2] = 250;

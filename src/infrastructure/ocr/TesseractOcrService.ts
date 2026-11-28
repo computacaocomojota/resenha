@@ -22,16 +22,15 @@ export interface ReceiptScanResult {
  */
 export class TesseractOcrService {
   private static workerPromise: Promise<Worker> | null = null;
+  private static activeProgressHandler: ((p: number) => void) | null = null;
   private static readonly parserEngine = new ReceiptParserEngine();
 
-  private static async getWorker(
-    onProgress?: (p: number) => void,
-  ): Promise<Worker> {
+  private static async getWorker(): Promise<Worker> {
     if (!this.workerPromise) {
       this.workerPromise = createWorker('eng', 1, {
         logger: (info) => {
           if (info.status === 'recognizing text' && typeof info.progress === 'number') {
-            onProgress?.(info.progress);
+            TesseractOcrService.activeProgressHandler?.(info.progress);
           }
         },
       }).then(async (worker) => {
@@ -70,17 +69,22 @@ export class TesseractOcrService {
       message: 'Reconhecendo itens e preços...',
     });
 
-    const worker = await this.getWorker((p) => {
+    const worker = await this.getWorker();
+    TesseractOcrService.activeProgressHandler = (p) => {
       onUpdate?.({
         stage: 'ocr',
         progress: 0.32 + p * 0.58,
         message: `Lendo texto da nota (${Math.round(p * 100)}%)...`,
       });
-    });
+    };
 
-    const {
-      data: { text },
-    } = await worker.recognize(preprocessed.ocrBlob);
+    let text = '';
+    try {
+      const result = await worker.recognize(preprocessed.ocrBlob);
+      text = result.data.text;
+    } finally {
+      TesseractOcrService.activeProgressHandler = null;
+    }
 
     onUpdate?.({
       stage: 'parsing',

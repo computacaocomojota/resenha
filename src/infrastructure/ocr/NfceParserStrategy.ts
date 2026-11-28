@@ -89,7 +89,7 @@ function extractStoreMetadata(lines: string[]): {
 
   for (const line of lines.slice(0, 10)) {
     const upper = line.toUpperCase();
-    if (/ATAKAREJ[O0D]/i.test(upper)) {
+    if (/ATAKAR[EF]J[O0D)\]]?/i.test(upper)) {
       storeName = ReceiptNormalizer.normalizeStoreName(line);
       break;
     }
@@ -99,6 +99,7 @@ function extractStoreMetadata(lines: string[]): {
       !upper.includes('DOCUMENTO') &&
       !upper.includes('AV.') &&
       !upper.includes('RUA') &&
+      !/^NOTA\s+\d+/i.test(upper) &&
       !/^\d+$/.test(line.replace(/\W/g, ''))
     ) {
       if (storeName === 'Nota Fiscal' && /[A-Z]{4,}/.test(upper)) {
@@ -107,7 +108,8 @@ function extractStoreMetadata(lines: string[]): {
     }
   }
 
-  for (const line of lines) {
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const line = lines[idx];
     if (!cnpj) {
       const cnpjMatch = line.match(/\d{2}[.,]\d{3}[.,]\d{3}\/\d{4}-\d{2}/);
       if (cnpjMatch) cnpj = cnpjMatch[0];
@@ -120,12 +122,18 @@ function extractStoreMetadata(lines: string[]): {
     if (
       upper.includes('VALOR TOTAL') ||
       upper.includes('VALOR A PAGAR') ||
+      upper.includes('TOTAL CONFERIDO') ||
       upper.includes('UALOR TOTAL') ||
       upper.includes('URLOR TOTAL')
     ) {
       const prices = extractMoneyCandidates(line);
-      if (prices.length > 0) {
-        const candidate = prices[prices.length - 1].cents;
+      const nextPrices =
+        prices.length === 0 && idx + 1 < lines.length
+          ? extractMoneyCandidates(lines[idx + 1])
+          : [];
+      const allPrices = prices.length > 0 ? prices : nextPrices;
+      if (allPrices.length > 0) {
+        const candidate = allPrices[allPrices.length - 1].cents;
         if (candidate > declaredTotalCents) {
           declaredTotalCents = candidate;
         }
@@ -374,11 +382,87 @@ export class SingleLineReceiptParser implements ReceiptParserStrategy {
   }
 }
 
+/**
+ * Strategy 0: Structured tabular receipt card format (`notas-extraidas/*.png`):
+ * `# | NOME DO ITEM | QUANTIDADE | PREÇO UNIT. | PREÇO FINAL`
+ * Example: `01 CERV LT STELLA ARTOIS 350ML 1,000 CX R$ 35,92 R$ 35,92`
+ */
+export class StructuredTableReceiptParser implements ReceiptParserStrategy {
+  readonly name = 'StructuredTableReceiptParser';
+
+  parse(rawText: string): ParsedReceiptDraft | null {
+    const lines = rawText
+      .split(/\r?\n/)
+      .map(stripLeadingBorderNoise)
+      .filter(Boolean);
+
+    const meta = extractStoreMetadata(lines);
+    const items: ParsedReceiptItemDraft[] = [];
+    const warnings: string[] = [];
+
+    const rowRegex =
+      /^(\d{1,3})\s+(.+?)\s+([0-9OoIl]{1,3}[.,][0-9OoIl]{3})\s+([A-Za-z0-9]{1,4})\s+(?:R?\$?\s*)?([0-9OoIl]{1,5}[.,][0-9OoIl]{2})\s+(?:R?\$?\s*)?([0-9OoIl]{1,5}[.,][0-9OoIl]{2})$/;
+
+    for (const line of lines) {
+      const match = line.match(rowRegex);
+      if (!match) continue;
+
+      const lineNum = Number.parseInt(match[1], 10) || items.length + 1;
+      const rawDesc = match[2];
+      const description = ReceiptNormalizer.normalizeDescription(rawDesc);
+      if (!description) continue;
+
+      const qtyStr = normalizeOcrDigits(match[3]).replace(',', '.');
+      const parsedQty = Number.parseFloat(qtyStr);
+      const quantity = Number.isFinite(parsedQty) && parsedQty > 0 ? parsedQty : 1;
+
+      const unit = ReceiptNormalizer.normalizeUnit(match[4], rawDesc);
+      const unitMoney = parsePriceToken(match[5]);
+      const totalMoney = parsePriceToken(match[6]);
+
+      const reconciled = ReceiptNormalizer.reconcileItemNumbers({
+        quantity,
+        unitPriceCents: unitMoney?.cents ?? 0,
+        totalPriceCents: totalMoney?.cents ?? 0,
+      });
+
+      items.push({
+        lineNumber: lineNum,
+        code: '',
+        description,
+        quantity: reconciled.quantity,
+        unit,
+        unitPriceCents: reconciled.unitPriceCents,
+        totalPriceCents: reconciled.totalPriceCents,
+        confidence: reconciled.needsReview ? 'medium' : 'high',
+        needsReview: reconciled.needsReview,
+      });
+    }
+
+    if (items.length === 0) return null;
+
+    const sumCents = items.reduce((acc, it) => acc + it.totalPriceCents, 0);
+    if (meta.declaredTotalCents > 0 && Math.abs(meta.declaredTotalCents - sumCents) > 5) {
+      warnings.push(
+        `Soma extraída (${Money.fromCents(sumCents).formatBrl()}) difere do total impresso (${Money.fromCents(meta.declaredTotalCents).formatBrl()}). Confira os valores abaixo.`,
+      );
+    }
+
+    return {
+      ...meta,
+      items,
+      warnings,
+      strategyUsed: this.name,
+    };
+  }
+}
+
 export class ReceiptParserEngine {
   private readonly strategies: ReceiptParserStrategy[];
 
   constructor(
     strategies: ReceiptParserStrategy[] = [
+      new StructuredTableReceiptParser(),
       new BrazilianNfceTwoLineParser(),
       new SingleLineReceiptParser(),
     ],

@@ -253,4 +253,55 @@ test.describe('Resenha — Validação passo a passo de edição e fluxo complet
     await page.getByRole('button', { name: /Dividir \d+ itens/i }).click();
     await expect(page.getByText('Stella Artois 350ml CX')).toBeVisible();
   });
+
+  test('extrai as 3 imagens modelo (notas-extraidas) com 32 itens e R$ 664,11 e valida todo o fluxo', async ({
+    page,
+  }) => {
+    await page.getByLabel('Adicionar participante').fill('João, Maria, Lucas');
+    await page.getByRole('button', { name: 'Adicionar' }).click();
+    await page.getByRole('button', { name: /Subir notas fiscais/i }).click();
+
+    const files = [
+      path.resolve(process.cwd(), 'notas-extraidas/nota-1-IMG_9947.png'),
+      path.resolve(process.cwd(), 'notas-extraidas/nota-2-IMG_9948.png'),
+      path.resolve(process.cwd(), 'notas-extraidas/nota-3-IMG_9949.png'),
+    ];
+    await page.locator('#receipt-file-input').setInputFiles(files);
+
+    await expect(page.getByText('21 itens extraídos de Atakarejo')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText('7 itens extraídos de Atakarejo')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText('4 itens extraídos de Atakarejo')).toBeVisible({ timeout: 60_000 });
+
+    // Total consolidado exato: 490,92 + 73,79 + 99,40 = R$ 664,11 e 32 itens!
+    await expect(page.getByText(/R\$\s*664,11/).first()).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Dividir 32 itens' })).toBeEnabled();
+
+    // Definir quem pagou cada nota (Nota 1 = João, Nota 2 = Maria, Nota 3 = Maria)
+    const payers = page.getByLabel('Quem pagou no caixa?');
+    await payers.nth(0).selectOption({ label: 'João' });
+    await payers.nth(1).selectOption({ label: 'Maria' });
+    await payers.nth(2).selectOption({ label: 'Maria' });
+
+    // Ir para o Rateio e dividir todos os itens igualmente
+    await page.getByRole('button', { name: 'Dividir 32 itens' }).click();
+    await page.getByRole('button', { name: /Dividir restantes igual/i }).click();
+
+    // Ir para o Pix, cadastrar chaves de João e Maria e validar resumo individual por código
+    await page.getByRole('button', { name: /Ir para o Pix/i }).click();
+    await page.getByLabel('Vincular a um participante (opcional)').selectOption({ label: 'João' });
+    await page.locator('#pix-key-input').fill('joao@resenha.com.br');
+    await page.getByRole('button', { name: /Adicionar chave Pix/i }).click();
+
+    await page.getByLabel('Vincular a um participante (opcional)').selectOption({ label: 'Maria' });
+    await page.locator('#pix-key-input').fill('(73) 99988-7766');
+    await page.getByRole('button', { name: /Adicionar chave Pix/i }).click();
+
+    await page.getByRole('button', { name: /Abrir resumo transparente/i }).click();
+    await page.getByRole('button', { name: /Lucas/i }).click();
+
+    // Lucas consumiu das notas de João e Maria -> deve ver as duas chaves Pix para pagar!
+    await expect(page.getByRole('heading', { name: 'Resumo de Lucas' })).toBeVisible();
+    await expect(page.getByText(/joao@resenha\.com\.br/)).toBeVisible();
+    await expect(page.getByText(/\(73\) 99988-7766/)).toBeVisible();
+  });
 });

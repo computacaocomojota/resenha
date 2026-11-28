@@ -9,6 +9,7 @@ import {
   BrazilianNfceTwoLineParser,
   ReceiptParserEngine,
   SingleLineReceiptParser,
+  StructuredTableReceiptParser,
   type ReceiptParserStrategy,
 } from '../ocr/NfceParserStrategy';
 import { ReceiptNormalizer } from '../ocr/ReceiptNormalizer';
@@ -580,6 +581,65 @@ IMAGEM BORRADA SEM ITENS LEGIVEIS
     const result = customEngine.parse('anything');
     expect(result.strategyUsed).toBe('CustomMockStrategy');
     expect(result.items).toHaveLength(1);
+  });
+
+  it('parses the structured notas-extraidas table format accurately with zero discrepancy', () => {
+    const tableOcr = `
+NOTA 2 - IMG_9948.JPG VALOR TOTAL
+Atakarejo Dist. de Alimentos e Bebidas SA R$ 73,79
+Olivenca, Ilhéus - BA - 27/11/2026 15:25:17 - Cupom 00075137 - N° 38339
+# NOME DO ITEM QUANTIDADE PREGO UNIT. PREGO FINAL
+01 CERV LT HEINEKEN Z ALC 350ML 4,000 UN R$ 4,95 R$ 19,80
+02 COQ DAROCHA CAN GEN 900ML 1,000 UN R$ 17,19 R$ 17,19
+03 ENERG BALY 2L TRAD 1,000 UN R$ 12,59 R$ 12,59
+04 ENERG LT MONSTER 473ML MELANCIA 1,000 UN R$ 9,89 R$ 9,89
+05 COPO NADIR DOSE OLE 1U60ML 2,000 UN R$ 5,09 R$ 10,18
+06 SNICKERS 40G DARK 1,000 UN R$ 2,98 R$ 2,98
+07 SACOLA CAMISETA BRANCA 58X70X0 036 4,000 UN R$ 0,29 R$ 1,16
+7 itens - Cartao de débito Total conferido: R$ 73,79
+`;
+
+    const engine = new ReceiptParserEngine();
+    const result = engine.parse(tableOcr);
+
+    expect(result.strategyUsed).toBe('StructuredTableReceiptParser');
+    expect(result.storeName).toBe('Atakarejo');
+    expect(result.issuedAt).toBe('27/11/2026');
+    expect(result.declaredTotalCents).toBe(7379);
+    expect(result.warnings).toEqual([]);
+    expect(result.items).toHaveLength(7);
+    expect(result.items[0]).toMatchObject({
+      lineNumber: 1,
+      description: 'Cerveja Lata Heineken Z Alcoólico 350ml',
+      quantity: 4,
+      unit: 'UN',
+      unitPriceCents: 495,
+      totalPriceCents: 1980,
+      needsReview: false,
+    });
+    expect(result.items[6]).toMatchObject({
+      lineNumber: 7,
+      quantity: 4,
+      unit: 'UN',
+      unitPriceCents: 29,
+      totalPriceCents: 116,
+      needsReview: false,
+    });
+
+    // Also test direct StructuredTableReceiptParser on Nota 3
+    const direct = new StructuredTableReceiptParser().parse(`
+NOTA 3 - IMG_9949.JPG VALOR TOTAL
+Atakarejo Dist. de Alimentos e Bebidas SA R$ 99,40
+01 CERV LT STELLA ARTOIS 350ML 2,000 CX R$ 35,92 R$ 71,84
+02 CERV LT HEINEKEN Z ALC 350ML 2,000 UN R$ 4,95 R$ 9,90
+03 COQ ALC DA ROCA BANAN 900ML 1,000 UN R$ 16,89 R$ 16,89
+04 LIMAO THAITI kg 0,200 KG R$ 3,83 R$ 0,77
+`);
+    expect(direct?.items).toHaveLength(4);
+    expect(direct?.declaredTotalCents).toBe(9940);
+    expect(direct?.items[3].quantity).toBe(0.2);
+    expect(direct?.items[3].unit).toBe('KG');
+    expect(direct?.items[3].totalPriceCents).toBe(77);
   });
 });
 
