@@ -269,4 +269,44 @@ describe('ResenhaSession & Multi-Pix SettlementCalculator', () => {
     expect(mariaPayments[0].toName).toBe('Joao');
     expect(mariaPayments[0].amount.cents).toBe(4000);
   });
+
+  it('marks common items and auto-includes newly added participants', () => {
+    const session = new ResenhaSession({ title: 'Churrasco Comum' });
+    const joao = session.addParticipant('Joao');
+    const maria = session.addParticipant('Maria');
+
+    const receipt = new Receipt({
+      id: 'r1',
+      title: 'Mercado',
+      paidByParticipantId: joao.id,
+      items: [
+        new ReceiptItem({
+          id: 'i1',
+          lineNumber: 1,
+          description: 'Carvao',
+          totalPrice: Money.fromReais(30),
+        }),
+      ],
+    });
+    session.addReceipt(receipt);
+
+    session.findReceipt('r1')?.findItem('i1')?.toggleCommon(session.participants.map((p) => p.id));
+    const commonItem = session.receipts[0].items[0];
+    expect(commonItem.isCommon).toBe(true);
+    expect(commonItem.allocationMode).toBe('by_consumers');
+    expect(commonItem.isClaimedBy(joao.id)).toBe(true);
+    expect(commonItem.isClaimedBy(maria.id)).toBe(true);
+
+    // Novo participante adicionado depois entra automaticamente no item comum
+    const lucas = session.addParticipant('Lucas');
+    expect(session.receipts[0].items[0].isClaimedBy(lucas.id)).toBe(true);
+    expect(session.receipts[0].items[0].computeShares().get(lucas.id)?.cents).toBe(1000);
+
+    // Se alguem optar por sair do item comum, deixa de ser comum e mantem os demais
+    session.findReceipt('r1')?.findItem('i1')?.toggleParticipantClaim(lucas.id);
+    expect(session.receipts[0].items[0].isCommon).toBe(false);
+    expect(session.receipts[0].items[0].isClaimedBy(lucas.id)).toBe(false);
+    expect(session.receipts[0].items[0].isClaimedBy(joao.id)).toBe(true);
+    expect(session.receipts[0].items[0].isClaimedBy(maria.id)).toBe(true);
+  });
 });

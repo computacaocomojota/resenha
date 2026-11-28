@@ -365,4 +365,47 @@ test.describe('Resenha — Validação passo a passo de edição e fluxo complet
     await expect(page.getByRole('heading', { name: 'Resumo de Lucas' })).toBeVisible();
     await expect(page.getByText(/joao@resenha\.com\.br/)).toBeVisible();
   });
+
+  test('admin marca item como comum de todos e cada amigo escolhe apenas os itens individuais', async ({
+    page,
+  }) => {
+    await page.getByLabel('Adicionar participante').fill('João, Maria');
+    await page.getByRole('button', { name: 'Adicionar' }).click();
+    await page.getByRole('button', { name: /Subir notas fiscais/i }).click();
+    await page.getByRole('button', { name: 'Nota manual' }).click();
+
+    await page.getByLabel('Descrição do novo item').fill('Carvão');
+    await page.getByLabel('Valor em reais do novo item').fill('20,00');
+    await page.getByRole('button', { name: 'Item', exact: true }).click();
+
+    await page.getByLabel('Descrição do novo item').fill('Cerveja');
+    await page.getByLabel('Valor em reais do novo item').fill('30,00');
+    await page.getByRole('button', { name: 'Item', exact: true }).click();
+
+    await page.getByLabel('Quem pagou no caixa?').selectOption({ label: 'João' });
+    await page.getByRole('button', { name: /Dividir 2 itens/i }).click();
+
+    // Admin marca apenas Carvão como comum de todos
+    await page.getByRole('button', { name: 'Admin separa' }).click();
+    const commonButtons = page.getByRole('button', { name: 'Comum de todos' });
+    await commonButtons.first().click();
+
+    await expect(page.getByRole('button', { name: /Comuns \(1\)/i })).toBeVisible();
+
+    // Troca para o modo onde cada um escolhe o restante
+    await page.getByRole('button', { name: 'Cada um escolhe' }).click();
+
+    await expect(page.getByText(/Escolha o que você consumiu \(1\)/i)).toBeVisible();
+    await expect(page.getByText(/Itens comuns de todos \(já divididos · 1\)/i)).toBeVisible();
+    await expect(page.getByText(/Item comum de todos — já incluído para João \(R\$\s*10,00\)/i)).toBeVisible();
+
+    // João seleciona Cerveja como consumo individual
+    await page.getByRole('button', { name: /Eu consumi \(João\)/i }).click();
+
+    await page.getByRole('button', { name: /Ir para o Pix/i }).click();
+    await expect(
+      page.getByRole('button', { name: /João 2 itens .*R\$\s*40,00/i }),
+    ).toBeVisible();
+    await expect(page.getByRole('button', { name: /Maria 1 itens .*R\$\s*10,00/i })).toBeVisible();
+  });
 });

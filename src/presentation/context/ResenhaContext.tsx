@@ -95,6 +95,7 @@ export interface ResenhaContextValue {
       itemId: string,
       mode: ItemAllocationMode,
     ) => void;
+    toggleItemCommon: (receiptId: string, itemId: string) => void;
     assignItemEquallyToAll: (receiptId: string, itemId: string) => void;
     clearItemClaims: (receiptId: string, itemId: string) => void;
     assignAllUnassignedEqually: () => void;
@@ -413,6 +414,13 @@ export function ResenhaProvider({
         ),
       setItemAllocationMode: (receiptId, itemId, mode) =>
         commit((s) => s.findReceipt(receiptId)?.findItem(itemId)?.setAllocationMode(mode)),
+      toggleItemCommon: (receiptId, itemId) =>
+        commit((s) => {
+          const item = s.findReceipt(receiptId)?.findItem(itemId);
+          if (!item) return;
+          const ids = s.participants.map((p) => p.id);
+          item.toggleCommon(ids);
+        }),
       assignItemEquallyToAll: (receiptId, itemId) =>
         commit((s) => {
           const ids = s.participants.map((p) => p.id);

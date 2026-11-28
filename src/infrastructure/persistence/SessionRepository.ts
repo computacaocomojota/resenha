@@ -234,13 +234,14 @@ function encodeCompactDeflate(session: ResenhaSession): string {
     for (const it of r.items) {
       const unitIdx = UNITS.indexOf(it.unit as (typeof UNITS)[number]);
       const unitToken = unitIdx === 0 ? '' : unitIdx > 0 ? String(unitIdx) : escField(it.unit);
+      const modeFlag = it.isCommon ? '2' : it.allocationMode === 'by_quantity' ? '1' : '';
       lines.push(
         [
           escField(it.description),
           it.quantity === 1 ? '' : String(it.quantity),
           unitToken,
           it.totalPriceCents.toString(36),
-          it.allocationMode === 'by_quantity' ? '1' : '',
+          modeFlag,
           encodeClaimsSpec(it.claims, partIndex, snap.participants.length),
         ].join('|'),
       );
@@ -320,6 +321,7 @@ function decodeCompactDeflate(encoded: string): ResenhaSession | null {
           ? (UNITS[Number.parseInt(unitToken, 10)] ?? 'UN')
           : unescField(unitToken);
       const totalPriceCents = Number.parseInt(cents36, 36) || 0;
+      const isCommon = allocFlag === '2';
       const allocationMode: ItemAllocationMode = allocFlag === '1' ? 'by_quantity' : 'by_consumers';
 
       currentReceipt.items.push({
@@ -331,6 +333,7 @@ function decodeCompactDeflate(encoded: string): ResenhaSession | null {
         unit,
         unitPriceCents: Math.round(totalPriceCents / (qty || 1)),
         totalPriceCents,
+        isCommon,
         allocationMode,
         claims: decodeClaimsSpec(claimsSpec ?? '', participants),
       });

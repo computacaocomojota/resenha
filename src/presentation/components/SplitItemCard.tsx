@@ -1,4 +1,4 @@
-import { Check, Minus, Pencil, Plus, Users, X } from 'lucide-react';
+import { Check, Globe, Minus, Pencil, Plus, Users, X } from 'lucide-react';
 import { createContext, use, useState, type ReactNode } from 'react';
 import type { ItemAllocationMode, ReceiptItem } from '../../domain/receipt/ReceiptItem';
 import type { Participant } from '../../domain/session/Participant';
@@ -132,6 +132,13 @@ function Header({
               {qtyLabel} {item.unit}
             </span>
 
+            {item.isCommon && (
+              <span className="inline-flex items-center gap-1 rounded-md bg-[#166534]/12 px-2 py-0.5 text-[11px] font-semibold text-[#166534]">
+                <Globe className="h-3 w-3" aria-hidden="true" />
+                <span>Comum de todos</span>
+              </span>
+            )}
+
             {!item.isAssigned() ? (
               <span className="inline-flex items-center rounded-md bg-[#D94E28]/12 px-2 py-0.5 text-[11px] font-semibold text-[#A33112]">
                 Sem dono
@@ -249,6 +256,46 @@ function SelfSelectControl({
   const canSelect = isSelected || !isQtyMode || remaining > 0;
   const canIncrement = !isQtyMode || remaining >= 1;
 
+  if (item.isCommon) {
+    return (
+      <div className="mt-3 space-y-2.5 border-t border-[#EFE9DF] pt-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#166534]/20 bg-[#166534]/8 px-3 py-2.5">
+          <div className="flex min-w-0 flex-1 items-center gap-2 text-xs font-semibold text-[#166534]">
+            <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>
+              {isSelected
+                ? `Item comum de todos — já incluído para ${activeParticipant.name} (${myShare?.formatBrl()})`
+                : `Item comum de todos (${participants.length} participantes)`}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onToggle(receiptId, item.id, activeParticipant.id)}
+            className="inline-flex min-h-[36px] shrink-0 items-center rounded-lg border border-[#166534]/25 bg-[#FFFDF9] px-2.5 py-1 text-xs font-semibold text-[#1F1C18] hover:bg-[#EFE9DF]"
+          >
+            {isSelected ? 'Não consumi' : `Incluir ${activeParticipant.name}`}
+          </button>
+        </div>
+
+        {shares.size > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {participants
+              .filter((p) => shares.has(p.id))
+              .map((p) => (
+                <span
+                  key={p.id}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${p.colorStyle.bg} ${p.colorStyle.text} ${p.colorStyle.border}`}
+                >
+                  <span>{p.name}</span>
+                  <span className="tabular-money opacity-85">{shares.get(p.id)?.formatBrl()}</span>
+                </span>
+              ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="mt-3 space-y-2.5 border-t border-[#EFE9DF] pt-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -356,12 +403,14 @@ function AdminChips({
   onSetWeight,
   onSplitAll,
   onClear,
+  onToggleCommon,
   onChangeAllocationMode,
 }: {
   onToggle: (receiptId: string, itemId: string, participantId: string) => void;
   onSetWeight: (receiptId: string, itemId: string, participantId: string, weight: number) => void;
   onSplitAll: (receiptId: string, itemId: string) => void;
   onClear: (receiptId: string, itemId: string) => void;
+  onToggleCommon?: (receiptId: string, itemId: string) => void;
   onChangeAllocationMode?: (receiptId: string, itemId: string, mode: ItemAllocationMode) => void;
 }) {
   const { receiptId, item, participants } = useSplitItemCard();
@@ -445,8 +494,27 @@ function AdminChips({
         </button>
       )}
 
-      <div className="flex items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          {onToggleCommon && (
+            <button
+              type="button"
+              onClick={() => onToggleCommon(receiptId, item.id)}
+              aria-pressed={item.isCommon}
+              className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 py-1 font-semibold transition-colors ${
+                item.isCommon
+                  ? 'bg-[#166534] text-[#FFFDF9] hover:bg-[#14532D]'
+                  : 'border border-[#166534]/30 bg-[#166534]/8 text-[#166534] hover:bg-[#166534]/15'
+              }`}
+            >
+              {item.isCommon ? (
+                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>Comum de todos</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onSplitAll(receiptId, item.id)}

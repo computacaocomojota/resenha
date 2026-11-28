@@ -879,4 +879,52 @@ describe('UrlShareCodec', () => {
     expect(summary).toContain('itens sem divisão');
     expect(summary).toContain(Money.fromReais(15).formatBrl());
   });
+
+  it('preserves isCommon flag through compact RSN3 share encoding and decoding', () => {
+    const session = new ResenhaSession({ title: 'Churrasco RSN3', mode: 'self_select' });
+    const ana = session.addParticipant('Ana');
+    const beto = session.addParticipant('Beto');
+
+    session.addReceipt(
+      new Receipt({
+        id: 'r1',
+        title: 'Mercado',
+        paidByParticipantId: ana.id,
+        items: [
+          new ReceiptItem({
+            id: 'i1',
+            lineNumber: 1,
+            description: 'Carvao',
+            totalPrice: Money.fromReais(20),
+            isCommon: true,
+            claims: { [ana.id]: 1, [beto.id]: 1 },
+          }),
+          new ReceiptItem({
+            id: 'i2',
+            lineNumber: 2,
+            description: 'Heineken',
+            totalPrice: Money.fromReais(30),
+          }),
+        ],
+      }),
+    );
+
+    vi.stubGlobal('window', {
+      location: { href: 'https://resenha-9nc.pages.dev/' },
+    });
+    const shareUrl = UrlShareCodec.encodeToUrl(session, 'edit');
+    const parsedUrl = new URL(shareUrl);
+    expect(parsedUrl.hash.startsWith('#s=')).toBe(true);
+    const decoded = UrlShareCodec.decodeFromHash(parsedUrl.hash);
+
+    expect(decoded).not.toBeNull();
+    const decodedAna = decoded!.session.participants[0];
+    const decodedBeto = decoded!.session.participants[1];
+    expect(decoded?.isSummaryView).toBe(false);
+    expect(decoded?.session.mode).toBe('self_select');
+    expect(decoded?.session.receipts[0].items[0].isCommon).toBe(true);
+    expect(decoded?.session.receipts[0].items[0].isClaimedBy(decodedAna.id)).toBe(true);
+    expect(decoded?.session.receipts[0].items[0].isClaimedBy(decodedBeto.id)).toBe(true);
+    expect(decoded?.session.receipts[0].items[1].isCommon).toBe(false);
+  });
 });

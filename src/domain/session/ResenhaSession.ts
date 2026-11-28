@@ -127,8 +127,20 @@ export class ResenhaSession {
     if (!this._activeParticipantId) {
       this._activeParticipantId = participant.id;
     }
+    this.syncCommonItems();
     this.touch();
     return participant;
+  }
+
+  private syncCommonItems(): void {
+    const allIds = this._participants.map((p) => p.id);
+    for (const receipt of this._receipts) {
+      for (const item of receipt.items) {
+        if (item.isCommon) {
+          item.markAsCommon(allIds);
+        }
+      }
+    }
   }
 
   addParticipantsBulk(namesCsv: string): Participant[] {
