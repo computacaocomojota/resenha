@@ -172,6 +172,28 @@ test.describe('Resenha — Validação passo a passo de edição e fluxo complet
     await page.getByRole('button', { name: /Lucas Silva 1 itens/i }).click();
     await expect(page.getByText('Picanha Premium')).toBeVisible();
 
+    // Abrir Sessão de Resumo Transparente e copiar o código de acesso
+    await page.getByRole('button', { name: /Abrir resumo transparente/i }).click();
+    await expect(page.getByText(/Sessão de Resumo · Transparência/i)).toBeVisible();
+    await expect(page.getByText('Auditoria transparente por nota fiscal')).toBeVisible();
+    const accessCode = (
+      await page.locator('p.font-mono.select-all').textContent()
+    )?.trim() ?? '';
+    expect(accessCode.startsWith('RSN1-')).toBe(true);
+
+    // Simular outro amigo abrindo o app zerado e acessando a sessão pelo código
+    await page.getByRole('button', { name: 'Iniciar nova resenha' }).click();
+    await expect(page.getByRole('heading', { name: /Quem participou da resenha\?/i })).toBeVisible();
+
+    await page.getByRole('button', { name: 'Código', exact: true }).click();
+    await page.getByLabel('Acessar sessão de resumo com código').fill(accessCode);
+    await page.getByRole('button', { name: 'Abrir resumo' }).click();
+
+    await expect(page.getByText(/Sessão de Resumo · Transparência/i)).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Churrasco na Praia' })).toBeVisible();
+    await expect(page.getByText('Auditoria transparente por nota fiscal')).toBeVisible();
+    await expect(page.getByText('2 UN · Cerveja Artesanal')).toBeVisible();
+
     // Persistência ao recarregar
     await page.reload();
     await expect(page.getByText('Churrasco na Praia')).toBeVisible();

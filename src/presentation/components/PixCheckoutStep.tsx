@@ -5,6 +5,8 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Eye,
+  KeyRound,
   Link2,
   Pencil,
   Plus,
@@ -340,10 +342,11 @@ export function PixCheckoutStep() {
       updatePixReceiver,
       removePixReceiver,
       generateShareUrl,
+      generateAccessCode,
       setStep,
       announce,
     },
-    meta: { participants, pixReceivers },
+    meta: { participants, pixReceivers, shortCode },
   } = useResenha();
 
   const [selectedParticipantId, setSelectedParticipantId] = useState<string>(
@@ -355,6 +358,7 @@ export function PixCheckoutStep() {
   const [expandedPersonId, setExpandedPersonId] = useState<string | null>(null);
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
 
   const detectedKeyType = pixKeyRaw.trim() ? PixKey.fromUserInput(pixKeyRaw).typeLabel : null;
 
@@ -379,7 +383,11 @@ export function PixCheckoutStep() {
   };
 
   const handleCopySummary = async () => {
-    const text = UrlShareCodec.formatWhatsAppSummary(session, settlement);
+    const text = UrlShareCodec.formatWhatsAppSummary(
+      session,
+      settlement,
+      generateAccessCode(),
+    );
     await navigator.clipboard.writeText(text);
     setCopiedSummary(true);
     announce('Resumo formatado para WhatsApp copiado.');
@@ -387,11 +395,19 @@ export function PixCheckoutStep() {
   };
 
   const handleCopyShareLink = async () => {
-    const url = generateShareUrl();
+    const url = generateShareUrl('summary');
     await navigator.clipboard.writeText(url);
     setCopiedLink(true);
     announce('Link compartilhável copiado.');
     setTimeout(() => setCopiedLink(false), 2200);
+  };
+
+  const handleCopyAccessCode = async () => {
+    const code = generateAccessCode();
+    await navigator.clipboard.writeText(code);
+    setCopiedCode(true);
+    announce('Código de acesso do resumo copiado.');
+    setTimeout(() => setCopiedCode(false), 2200);
   };
 
   return (
@@ -617,43 +633,84 @@ export function PixCheckoutStep() {
         </div>
       </div>
 
-      {/* Ações de compartilhamento */}
-      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-        <button
-          type="button"
-          onClick={() => void handleCopySummary()}
-          className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-[#166534] px-4 py-3 text-sm font-bold text-[#FFFDF9] hover:bg-[#14532D]"
-        >
-          {copiedSummary ? (
-            <>
-              <Check className="h-4 w-4" aria-hidden="true" />
-              <span>Resumo copiado!</span>
-            </>
-          ) : (
-            <>
-              <Share2 className="h-4 w-4" aria-hidden="true" />
-              <span>Copiar resumo pro WhatsApp</span>
-            </>
-          )}
-        </button>
+      {/* Código e ações de transparência & compartilhamento */}
+      <div className="space-y-3 rounded-2xl border border-[#166534]/25 bg-[#FFFDF9] p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="flex items-center gap-1.5 font-display text-sm font-bold text-[#1F1C18]">
+              <KeyRound className="h-4 w-4 text-[#D94E28]" aria-hidden="true" />
+              <span>Código de transparência do resumo</span>
+            </h3>
+            <p className="mt-0.5 text-xs text-[#6B6258]">
+              Código local: <strong className="font-mono text-[#1F1C18]">{shortCode}</strong> ·
+              Compartilhe o código ou o link para qualquer amigo conferir cada item.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setStep('summary')}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#166534]/12 px-3 text-xs font-bold text-[#166534] hover:bg-[#166534]/20"
+          >
+            <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Abrir resumo transparente</span>
+          </button>
+        </div>
 
-        <button
-          type="button"
-          onClick={() => void handleCopyShareLink()}
-          className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-[#1F1C18]/15 bg-[#FFFDF9] px-4 py-3 text-sm font-bold text-[#1F1C18] hover:bg-[#EFE9DF]"
-        >
-          {copiedLink ? (
-            <>
-              <Check className="h-4 w-4 text-[#166534]" aria-hidden="true" />
-              <span>Link copiado!</span>
-            </>
-          ) : (
-            <>
-              <Link2 className="h-4 w-4" aria-hidden="true" />
-              <span>Copiar link da resenha</span>
-            </>
-          )}
-        </button>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <button
+            type="button"
+            onClick={() => void handleCopyAccessCode()}
+            className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-[#1F1C18] px-3 py-2.5 text-xs font-bold text-[#FFFDF9] hover:bg-[#35302A]"
+          >
+            {copiedCode ? (
+              <>
+                <Check className="h-4 w-4" aria-hidden="true" />
+                <span>Código copiado!</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-4 w-4" aria-hidden="true" />
+                <span>Copiar código do resumo</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleCopyShareLink()}
+            className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl border border-[#1F1C18]/15 bg-[#FAF7F2] px-3 py-2.5 text-xs font-bold text-[#1F1C18] hover:bg-[#EFE9DF]"
+          >
+            {copiedLink ? (
+              <>
+                <Check className="h-4 w-4 text-[#166534]" aria-hidden="true" />
+                <span>Link copiado!</span>
+              </>
+            ) : (
+              <>
+                <Link2 className="h-4 w-4" aria-hidden="true" />
+                <span>Copiar link do resumo</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleCopySummary()}
+            className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-[#166534] px-3 py-2.5 text-xs font-bold text-[#FFFDF9] hover:bg-[#14532D]"
+          >
+            {copiedSummary ? (
+              <>
+                <Check className="h-4 w-4" aria-hidden="true" />
+                <span>Resumo copiado!</span>
+              </>
+            ) : (
+              <>
+                <Share2 className="h-4 w-4" aria-hidden="true" />
+                <span>Copiar pro WhatsApp</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
 
       <div className="pt-2">

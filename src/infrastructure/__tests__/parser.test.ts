@@ -404,20 +404,22 @@ describe('UrlShareCodec', () => {
     expect(parsedUrl.pathname).toBe('/app');
     expect(parsedUrl.hash.startsWith('#s=')).toBe(true);
 
-    const decoded = UrlShareCodec.decodeFromHash(parsedUrl.hash);
-    expect(decoded).not.toBeNull();
-    expect(decoded?.id).toBe('resenha_test_1');
-    expect(decoded?.title).toBe('Churrasco da Praia');
-    expect(decoded?.mode).toBe('admin_assign');
-    expect(decoded?.activeParticipantId).toBe(maria.id);
+    const decodedResult = UrlShareCodec.decodeFromHash(parsedUrl.hash);
+    expect(decodedResult).not.toBeNull();
+    expect(decodedResult?.isSummaryView).toBe(false);
+    const decoded = decodedResult!.session;
+    expect(decoded.id).toBe('resenha_test_1');
+    expect(decoded.title).toBe('Churrasco da Praia');
+    expect(decoded.mode).toBe('admin_assign');
+    expect(decoded.activeParticipantId).toBe(maria.id);
 
-    expect(decoded?.participants.map((p) => ({ id: p.id, name: p.name }))).toEqual([
+    expect(decoded.participants.map((p) => ({ id: p.id, name: p.name }))).toEqual([
       { id: joao.id, name: 'Joao' },
       { id: maria.id, name: 'Maria' },
     ]);
 
-    expect(decoded?.receipts).toHaveLength(1);
-    const decodedReceipt = decoded!.receipts[0];
+    expect(decoded.receipts).toHaveLength(1);
+    const decodedReceipt = decoded.receipts[0];
     expect(decodedReceipt.storeName).toBe('Atakarejo');
     expect(decodedReceipt.cnpj).toBe('73.849.952/0011-75');
     expect(decodedReceipt.issuedAt).toBe('28/11/2026');
@@ -434,13 +436,25 @@ describe('UrlShareCodec', () => {
     expect(decodedReceipt.items[1].getClaimWeight(maria.id)).toBe(1);
 
     const originalReport = session.calculateSettlement();
-    const decodedReport = decoded!.calculateSettlement();
+    const decodedReport = decoded.calculateSettlement();
     expect(decodedReport.grandTotalAllReceipts.cents).toBe(
       originalReport.grandTotalAllReceipts.cents,
     );
     expect(decodedReport.transfers.map((t) => t.amount.cents)).toEqual(
       originalReport.transfers.map((t) => t.amount.cents),
     );
+
+    // Also verify RSN1 access code & #resumo= URL view
+    const accessCode = UrlShareCodec.encodeAccessCode(session);
+    expect(accessCode.startsWith('RSN1-')).toBe(true);
+    const fromCode = UrlShareCodec.decodeAccessCode(accessCode);
+    expect(fromCode?.title).toBe('Churrasco da Praia');
+    expect(fromCode?.receipts[0].items).toHaveLength(2);
+
+    const summaryUrl = UrlShareCodec.encodeToUrl(session, 'summary');
+    const summaryDecoded = UrlShareCodec.decodeFromHash(new URL(summaryUrl).hash);
+    expect(summaryDecoded?.isSummaryView).toBe(true);
+    expect(summaryDecoded?.session.title).toBe('Churrasco da Praia');
   });
 
   it('returns null for missing, malformed, non-JSON, or unsupported-version hashes', () => {

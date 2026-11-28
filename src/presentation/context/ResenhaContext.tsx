@@ -20,12 +20,13 @@ import {
   type OcrProgressUpdate,
 } from '../../infrastructure/ocr/TesseractOcrService';
 import {
+  getSessionShortCode,
   LocalStorageSessionRepository,
   UrlShareCodec,
   type ISessionRepository,
 } from '../../infrastructure/persistence/SessionRepository';
 
-export type WizardStep = 'participants' | 'receipts' | 'split' | 'pix';
+export type WizardStep = 'participants' | 'receipts' | 'split' | 'pix' | 'summary';
 
 export interface ScanTaskStatus {
   id: string;
@@ -113,7 +114,9 @@ export interface ResenhaContextValue {
       },
     ) => void;
     removePixReceiver: (receiverId: string) => void;
-    generateShareUrl: () => string;
+    generateShareUrl: (view?: 'edit' | 'summary') => string;
+    generateAccessCode: () => string;
+    openByAccessCode: (rawCode: string) => boolean;
     resetSession: () => void;
     announce: (text: string) => void;
   };
@@ -122,6 +125,7 @@ export interface ResenhaContextValue {
     receipts: readonly Receipt[];
     pixReceivers: readonly PixReceiver[];
     isScanning: boolean;
+    shortCode: string;
   };
 }
 
@@ -143,15 +147,18 @@ export function ResenhaProvider({
   const repoRef = useRef<ISessionRepository>(repository);
 
   const [session, setSession] = useState<ResenhaSession>(() => {
-    if (typeof window !== 'undefined' && window.location.hash.startsWith('#s=')) {
+    if (typeof window !== 'undefined' && window.location.hash) {
       const fromUrl = UrlShareCodec.decodeFromHash(window.location.hash);
-      if (fromUrl) return fromUrl;
+      if (fromUrl) return fromUrl.session;
     }
     return repoRef.current.load() ?? new ResenhaSession();
   });
 
   const [revision, setRevision] = useState(0);
   const [step, setStep] = useState<WizardStep>(() => {
+    if (typeof window !== 'undefined' && window.location.hash.startsWith('#resumo=')) {
+      return 'summary';
+    }
     if (session.receipts.length > 0 && session.participants.length > 0) return 'split';
     if (session.participants.length > 0) return 'receipts';
     return 'participants';
@@ -392,7 +399,21 @@ export function ResenhaProvider({
           });
         }),
       removePixReceiver: (receiverId) => commit((s) => s.removePixReceiver(receiverId)),
-      generateShareUrl: () => UrlShareCodec.encodeToUrl(session),
+      generateShareUrl: (view = 'summary') => UrlShareCodec.encodeToUrl(sessionRef.current, view),
+      generateAccessCode: () => UrlShareCodec.encodeAccessCode(sessionRef.current),
+      openByAccessCode: (rawCode) => {
+        const localRepo =
+          repoRef.current instanceof LocalStorageSessionRepository ? repoRef.current : undefined;
+        const decoded = UrlShareCodec.decodeAccessCode(rawCode, localRepo);
+        if (!decoded) return false;
+        sessionRef.current = decoded;
+        repoRef.current.save(decoded);
+        setSession(decoded);
+        setStep('summary');
+        setRevision((r) => r + 1);
+        announce(`Resumo de ${decoded.title} carregado.`);
+        return true;
+      },
       resetSession: () => {
         repoRef.current.clear();
         const fresh = new ResenhaSession();
@@ -408,7 +429,7 @@ export function ResenhaProvider({
       },
       announce,
     }),
-    [commit, announce, uploadReceiptFiles, loadSampleReceipts, session],
+    [commit, announce, uploadReceiptFiles, loadSampleReceipts],
   );
 
   const isScanning = scanTasks.some((t) => t.progress < 1 && !t.error);
@@ -428,6 +449,7 @@ export function ResenhaProvider({
       receipts: session.receipts,
       pixReceivers: session.pixReceivers,
       isScanning,
+      shortCode: getSessionShortCode(session.id),
     },
   };
 
